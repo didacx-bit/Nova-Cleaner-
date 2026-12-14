@@ -4,7 +4,9 @@
   --pend:#e8a13a; --ini:#2f7fd0; --fin:#2ea36b; --alta:#d9534f;
 }
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);
+  overflow-x:hidden}
+img{max-width:100%}
 .hidden{display:none!important}
 button,input,select,textarea{font:inherit}
 .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;
@@ -17,8 +19,10 @@ button,input,select,textarea{font:inherit}
 .btn:disabled{opacity:.55;cursor:default}
 .error{color:var(--alta);font-weight:600}
 label{display:block;margin:.8rem 0;font-weight:600;font-size:.92rem}
+/* font-size:16px evita el zoom automático de iOS al tocar un campo
+   (con menos de 16px Safari amplía la página y el contenido parece cortado) */
 input,select,textarea{width:100%;margin-top:.35rem;padding:.65rem .75rem;border:1px solid var(--line);
-  border-radius:10px;background:#fff;color:var(--ink);font-weight:400}
+  border-radius:10px;background:#fff;color:var(--ink);font-weight:400;font-size:16px}
 textarea{min-height:90px;resize:vertical}
 
 /* Login */
@@ -30,30 +34,45 @@ textarea{min-height:90px;resize:vertical}
 .login-card label{text-align:left}
 .logo-big{width:130px;height:130px;object-fit:cover;border-radius:50%;
   box-shadow:0 4px 18px rgba(11,124,136,.25)}
+@media(max-width:400px){
+  .login-card{padding:1.4rem 1.1rem}
+  .logo-big{width:104px;height:104px}
+}
 
 /* Cabecera */
-.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:.7rem;
+.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;
   background:var(--turq-dark);color:#fff;padding:.5rem .9rem}
-.logo-small{width:44px;height:44px;object-fit:cover;border-radius:50%;background:#fff}
-.topbar-title{display:flex;flex-direction:column;line-height:1.15;margin-right:auto}
+.logo-small{width:44px;height:44px;object-fit:cover;border-radius:50%;background:#fff;flex:none}
+.topbar-title{display:flex;flex-direction:column;line-height:1.15;margin-right:auto;min-width:0}
 .topbar-title span{font-size:.8rem;opacity:.85}
-.topbar-user{display:flex;align-items:center;gap:.25rem;font-size:.9rem}
-#whoami{margin-right:.4rem;opacity:.95}
+.topbar-user{display:flex;align-items:center;gap:.25rem;font-size:.9rem;margin-left:auto}
+#whoami{margin-right:.4rem;opacity:.95;white-space:nowrap}
+/* En móvil la cabecera completa (logo + título + usuario/rol + Ajustes + Salir)
+   no cabe en 360-430px y los botones se cortaban por la derecha. Se compacta y
+   se oculta el usuario/rol (sigue visible dentro de Ajustes). */
+@media(max-width:560px){
+  .topbar{gap:.5rem;padding:.5rem .7rem}
+  .logo-small{width:38px;height:38px}
+  #whoami{display:none}
+  .topbar-user .btn{padding:.45rem .6rem}
+}
 
 .container{max-width:880px;margin:0 auto;padding:1rem}
 .toolbar{display:flex;gap:.6rem;flex-wrap:wrap}
+.toolbar>*{min-width:0}
 .toolbar input{flex:2 1 200px;margin:0}
 .toolbar select{flex:1 1 160px;margin:0;width:auto}
 .counts{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
-.counts span{background:#fff;border:1px solid var(--line);border-radius:999px;padding:.3rem .8rem;font-size:.88rem}
+.counts span{background:#fff;border:1px solid var(--line);border-radius:999px;padding:.3rem .8rem;font-size:.88rem;max-width:100%}
 .list{display:grid;gap:.8rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:.9rem;
   display:flex;gap:.9rem;cursor:pointer;text-align:left;width:100%}
 .card img{width:84px;height:84px;object-fit:cover;border-radius:12px;flex:none;background:#dff2f4}
 .card .no-photo{width:84px;height:84px;border-radius:12px;flex:none;background:#dff2f4;
   display:flex;align-items:center;justify-content:center;font-size:1.6rem}
-.card h3{margin:.1rem 0 .3rem;font-size:1.02rem}
-.meta{color:var(--muted);font-size:.86rem;line-height:1.45}
+.card>div{min-width:0}
+.card h3{margin:.1rem 0 .3rem;font-size:1.02rem;overflow-wrap:anywhere}
+.meta{color:var(--muted);font-size:.86rem;line-height:1.45;overflow-wrap:anywhere}
 .badge{display:inline-block;border-radius:999px;padding:.12rem .6rem;font-size:.78rem;font-weight:700;color:#fff}
 .badge.pendiente{background:var(--pend)} .badge.iniciada{background:var(--ini)} .badge.finalizada{background:var(--fin)}
 .badge.prioridad-alta{background:var(--alta)} .badge.prioridad-media{background:#8a9ba3} .badge.prioridad-baja{background:#b9c9ce;color:var(--ink)}
@@ -62,25 +81,29 @@ textarea{min-height:90px;resize:vertical}
 /* Modal */
 .modal{position:fixed;inset:0;background:rgba(10,40,48,.55);z-index:20;
   display:flex;align-items:flex-end;justify-content:center}
-.modal-card{background:#fff;width:100%;max-width:640px;max-height:92dvh;overflow:auto;
-  border-radius:20px 20px 0 0;padding:1.2rem;position:relative}
+.modal-card{background:#fff;width:100%;max-width:640px;max-height:100dvh;overflow:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  border-radius:20px 20px 0 0;padding:1.2rem;
+  padding-bottom:calc(1.2rem + env(safe-area-inset-bottom));position:relative}
+.modal-card h2,.modal-card h3,.modal-card p{overflow-wrap:anywhere}
 @media(min-width:640px){.modal{align-items:center}.modal-card{border-radius:20px}}
 .modal-close{position:absolute;top:.6rem;right:.6rem;border:none;background:#eef7f8;border-radius:50%;
   width:36px;height:36px;cursor:pointer;font-size:1rem}
 .modal-card h2{margin:.2rem 2rem .6rem 0;font-size:1.2rem}
 .actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem}
-.actions .btn{flex:1 1 auto}
+.actions .btn{flex:1 1 auto;min-width:0}
 .photo-preview{width:100%;max-height:260px;object-fit:cover;border-radius:14px;margin-top:.6rem}
-.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:.6rem;margin:.6rem 0}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr));gap:.6rem;margin:.6rem 0}
 .photos figure{margin:0;position:relative}
 .photos img{width:100%;height:130px;object-fit:cover;border-radius:12px}
 .photos figcaption{font-size:.75rem;color:var(--muted)}
 .photos .del{position:absolute;top:.35rem;right:.35rem;border:none;border-radius:50%;width:28px;height:28px;
   background:rgba(255,255,255,.9);cursor:pointer}
 .timeline{border-left:3px solid var(--line);margin:1rem 0 0 .4rem;padding-left:1rem;display:grid;gap:.8rem}
-.timeline div{position:relative}
+.timeline div{position:relative;min-width:0;overflow-wrap:anywhere}
 .timeline div::before{content:"";position:absolute;left:-1.42rem;top:.3rem;width:11px;height:11px;
   border-radius:50%;background:var(--turq)}
 .timeline .when{color:var(--muted);font-size:.8rem}
 .status-row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.8rem}
+.status-row .btn{flex:1 1 0;min-width:0;padding-left:.4rem;padding-right:.4rem}
 .status-row .btn.active{outline:3px solid rgba(18,165,180,.35)}

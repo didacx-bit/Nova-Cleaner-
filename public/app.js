@@ -140,7 +140,7 @@ function incidentForm(i = null) {
           placeholder="Qué pasa, desde cuándo…">${esc(i?.description || '')}</textarea>
       </label>
       ${i ? '' : `<label>Foto del desperfecto
-        <input name="photo" type="file" accept="image/*" capture="environment">
+        <input name="photo" type="file" accept="image/*">
       </label><img id="photoPreview" class="photo-preview hidden" alt="Vista previa">`}
       <p class="error hidden" id="formError"></p>
       <div class="actions">
@@ -214,7 +214,7 @@ async function showDetail(id) {
         </figure>`).join('') || '<p class="meta">Sin fotos todavía.</p>'}
     </div>
     <label>Añadir foto de seguimiento
-      <input id="addPhoto" type="file" accept="image/*" capture="environment">
+      <input id="addPhoto" type="file" accept="image/*">
     </label>
 
     <h3>Nota de seguimiento</h3>
