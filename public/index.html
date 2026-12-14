@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gestión de incidencias de Nova Cleaner</title>
+<link rel="icon" href="/logo.jpg">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="loginView" class="login-wrap hidden">
+  <div class="login-card">
+    <img class="logo-big" src="/logo.jpg" alt="Logo de Nova Cleaner">
+    <h1>Gestión de incidencias<br>de Nova Cleaner</h1>
+    <form id="loginForm">
+      <label>Usuario
+        <input id="loginUser" autocomplete="username" required placeholder="admin o juanan">
+      </label>
+      <label>Contraseña
+        <input id="loginPass" type="password" autocomplete="current-password" required placeholder="Contraseña">
+      </label>
+      <p id="loginError" class="error hidden"></p>
+      <button class="btn primary big" type="submit">Entrar</button>
+    </form>
+  </div>
+</section>
+
+<!-- APP -->
+<section id="appView" class="hidden">
+  <header class="topbar">
+    <img class="logo-small" src="/logo.jpg" alt="Nova Cleaner">
+    <div class="topbar-title">
+      <strong>Incidencias</strong>
+      <span>Nova Cleaner</span>
+    </div>
+    <div class="topbar-user">
+      <span id="whoami"></span>
+      <button id="settingsBtn" class="btn ghost" type="button">Ajustes</button>
+      <button id="logoutBtn" class="btn ghost" type="button">Salir</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Buscar por título, ubicación…">
+      <select id="statusFilter">
+        <option value="">Todos los estados</option>
+        <option value="pendiente">Pendientes</option>
+        <option value="iniciada">Iniciadas</option>
+        <option value="finalizada">Finalizadas</option>
+      </select>
+      <button id="newBtn" class="btn primary" type="button">+ Nueva incidencia</button>
+    </div>
+    <div id="counts" class="counts"></div>
+    <div id="list" class="list"></div>
+    <p id="empty" class="empty hidden">No hay incidencias que mostrar.</p>
+  </main>
+</section>
+
+<!-- MODAL genérico -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <button id="modalClose" class="modal-close" type="button" aria-label="Cerrar">✕</button>
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

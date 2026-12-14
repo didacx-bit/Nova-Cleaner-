@@ -1,0 +1,16 @@
+# Despliegue en Render (plan gratuito) — ver README.md para los pasos.
+services:
+  - type: web
+    name: nova-cleaner-incidencias
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Cadena de conexión de Neon (Postgres gratuito). Se pega a mano
+      # en Render; nunca se guarda en el código.
+      - key: DATABASE_URL
+        sync: false
