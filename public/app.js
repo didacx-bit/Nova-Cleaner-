@@ -1,4 +1,7 @@
 'use strict';
+/* Inputs de foto: solo accept="image/*", sin forzar la cámara.
+   Forzándola, iOS no ofrece la Fototeca; sin forzar, Safari ofrece
+   «Fototeca», «Hacer foto» y «Seleccionar archivo». */
 const $ = (s) => document.querySelector(s);
 let me = null;
 let incidents = [];

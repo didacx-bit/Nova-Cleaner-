@@ -378,12 +378,24 @@ function serveStatic(req, res, url) {
   if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
     // SPA: cualquier ruta desconocida devuelve la app
     const index = path.join(PUBLIC_DIR, 'index.html');
-    res.writeHead(200, { 'Content-Type': MIME['.html'] });
+    res.writeHead(200, {
+      'Content-Type': MIME['.html'],
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    });
     return res.end(fs.readFileSync(index));
   }
+  // HTML/JS/CSS sin caché larga: son archivos pequeños y así cada
+  // corrección llega al móvil al momento (antes app.js se cacheaba 24 h
+  // y el iPhone seguía ejecutando la versión antigua que forzaba la cámara).
+  // Además index.html referencia app.js/styles.css con ?v=N como
+  // segunda barrera frente a cachés ya guardadas. El logo sí se cachea.
+  const ext = path.extname(full);
+  const cacheControl = (file === 'index.html' || ext === '.js' || ext === '.css')
+    ? 'no-store, no-cache, must-revalidate'
+    : 'public, max-age=86400';
   res.writeHead(200, {
-    'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
-    'Cache-Control': file === 'index.html' ? 'no-cache' : 'public, max-age=86400',
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': cacheControl,
   });
   res.end(fs.readFileSync(full));
 }
