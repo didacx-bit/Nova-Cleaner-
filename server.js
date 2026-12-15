@@ -352,27 +352,32 @@ async function api(req, res, url) {
 /* ---------------- Archivos estáticos ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png',
-  '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
-let logoFromBase64 = null;
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8' };
+// Imágenes que viajan como texto base64 (*.b64.txt) para poder subir el
+// proyecto a GitHub sin archivos binarios: el logo y los iconos de la
+// pantalla de inicio (icon-180/192/512 y maskable). Si falta el archivo
+// binario, se sirve decodificando ese texto; si existe, como siempre.
+const base64ImageCache = new Map();
 function serveStatic(req, res, url) {
   let file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
   file = path.normalize(file).replace(/^(\.\.[/\\])+/, '');
   const full = path.join(PUBLIC_DIR, file);
-  // El logo también viaja como texto base64 (logo.b64.txt) para poder
-  // subir el proyecto a GitHub sin archivos binarios. Si falta logo.jpg,
-  // se sirve decodificando ese texto; si existe, se sirve como siempre.
-  if (file === 'logo.jpg' && !fs.existsSync(full)) {
-    const b64File = path.join(PUBLIC_DIR, 'logo.b64.txt');
-    if (fs.existsSync(b64File)) {
-      if (!logoFromBase64) {
-        logoFromBase64 = Buffer.from(fs.readFileSync(b64File, 'utf8').replace(/\s+/g, ''), 'base64');
+  const ext0 = path.extname(file);
+  if ((ext0 === '.jpg' || ext0 === '.png') && !fs.existsSync(full)) {
+    const b64File = path.join(PUBLIC_DIR, file.replace(/\.(jpg|png)$/, '.b64.txt'));
+    if (b64File.startsWith(PUBLIC_DIR) && fs.existsSync(b64File)) {
+      if (!base64ImageCache.has(file)) {
+        base64ImageCache.set(file,
+          Buffer.from(fs.readFileSync(b64File, 'utf8').replace(/\s+/g, ''), 'base64'));
       }
+      const data = base64ImageCache.get(file);
       res.writeHead(200, {
-        'Content-Type': MIME['.jpg'],
-        'Content-Length': logoFromBase64.length,
+        'Content-Type': MIME[ext0],
+        'Content-Length': data.length,
         'Cache-Control': 'public, max-age=86400',
       });
-      return res.end(logoFromBase64);
+      return res.end(data);
     }
   }
   if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
@@ -390,7 +395,7 @@ function serveStatic(req, res, url) {
   // Además index.html referencia app.js/styles.css con ?v=N como
   // segunda barrera frente a cachés ya guardadas. El logo sí se cachea.
   const ext = path.extname(full);
-  const cacheControl = (file === 'index.html' || ext === '.js' || ext === '.css')
+  const cacheControl = (file === 'index.html' || ext === '.js' || ext === '.css' || ext === '.webmanifest')
     ? 'no-store, no-cache, must-revalidate'
     : 'public, max-age=86400';
   res.writeHead(200, {

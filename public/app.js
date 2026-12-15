@@ -336,3 +336,10 @@ $('#settingsBtn').onclick = () => {
 };
 
 boot();
+
+/* Icono en pantalla de inicio: el service worker es mínimo y no
+   cachea nada (ver sw.js); solo hace la app instalable en Android.
+   En iOS basta con «Añadir a pantalla de inicio» desde Safari. */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
