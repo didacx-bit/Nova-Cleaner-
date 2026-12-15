@@ -1,1 +1,17 @@
-{"dependencies":{"pg":"^8.13.0"},"description":"Gestión de incidencias de Nova Cleaner","engines":{"node":">=20"},"main":"server.js","name":"nova-cleaner-incidencias","scripts":{"start":"node server.js","test":"node test.mjs"},"type":"commonjs","version":"1.0.0"}
+{
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "description": "Gestión de incidencias de Nova Cleaner",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "server.js",
+  "name": "nova-cleaner-incidencias",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.mjs"
+  },
+  "type": "commonjs",
+  "version": "1.1.0"
+}

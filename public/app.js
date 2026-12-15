@@ -3,6 +3,7 @@
    Forzándola, iOS no ofrece la Fototeca; sin forzar, Safari ofrece
    «Fototeca», «Hacer foto» y «Seleccionar archivo». */
 const $ = (s) => document.querySelector(s);
+const APP_VERSION = document.body.dataset.appVersion || '';
 let me = null;
 let incidents = [];
 
@@ -303,7 +304,8 @@ $('#settingsBtn').onclick = () => {
       <p class="error hidden" id="resetError"></p>
       <p class="hidden" id="resetOk">✅ Contraseña de Juanan restablecida. Tendrá que entrar de nuevo.</p>
       <div class="actions"><button class="btn" type="submit">Restablecer</button></div>
-    </form>` : ''}`);
+    </form>` : ''}
+    <p class="settings-version">Versión ${esc(APP_VERSION)}</p>`);
   $('#passForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);

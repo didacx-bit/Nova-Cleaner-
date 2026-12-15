@@ -13,6 +13,11 @@ const path = require('path');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
+// Versión de la aplicación: se define en UN solo sitio, el campo
+// "version" de package.json (ej. "1.1.0" se muestra como «Versión 1.1»).
+// Para publicar una versión nueva, subir ese número antes de subir el
+// código a GitHub (ver README, «Versión y cómo echar para atrás»).
+const APP_VERSION = require('./package.json').version.replace(/\.0$/, '');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_DAYS = 30;
 const MAX_BODY = 4 * 1024 * 1024; // 4 MB (foto ya comprimida en el móvil)
@@ -359,6 +364,15 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 // pantalla de inicio (icon-180/192/512 y maskable). Si falta el archivo
 // binario, se sirve decodificando ese texto; si existe, como siempre.
 const base64ImageCache = new Map();
+function serveIndex(res) {
+  const index = path.join(PUBLIC_DIR, 'index.html');
+  const html = fs.readFileSync(index, 'utf8').split('__APP_VERSION__').join(APP_VERSION);
+  res.writeHead(200, {
+    'Content-Type': MIME['.html'],
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+  });
+  return res.end(html);
+}
 function serveStatic(req, res, url) {
   let file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
   file = path.normalize(file).replace(/^(\.\.[/\\])+/, '');
@@ -382,13 +396,9 @@ function serveStatic(req, res, url) {
   }
   if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
     // SPA: cualquier ruta desconocida devuelve la app
-    const index = path.join(PUBLIC_DIR, 'index.html');
-    res.writeHead(200, {
-      'Content-Type': MIME['.html'],
-      'Cache-Control': 'no-store, no-cache, must-revalidate',
-    });
-    return res.end(fs.readFileSync(index));
+    return serveIndex(res);
   }
+  if (file === 'index.html') return serveIndex(res);
   // HTML/JS/CSS sin caché larga: son archivos pequeños y así cada
   // corrección llega al móvil al momento (antes app.js se cacheaba 24 h
   // y el iPhone seguía ejecutando la versión antigua que forzaba la cámara).
@@ -408,7 +418,7 @@ function serveStatic(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind });
+    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind, version: APP_VERSION });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (err) {

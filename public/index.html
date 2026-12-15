@@ -13,9 +13,9 @@
 <meta name="apple-mobile-web-app-title" content="Nova Cleaner">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
-<link rel="stylesheet" href="/styles.css?v=4">
+<link rel="stylesheet" href="/styles.css?v=5">
 </head>
-<body>
+<body data-app-version="__APP_VERSION__">
 
 <!-- LOGIN -->
 <section id="loginView" class="login-wrap hidden">
@@ -24,7 +24,7 @@
     <h1>Gestión de incidencias<br>de Nova Cleaner</h1>
     <form id="loginForm">
       <label>Usuario
-        <input id="loginUser" autocomplete="username" required placeholder="admin o juanan">
+        <input id="loginUser" autocomplete="username" required placeholder="Usuario">
       </label>
       <label>Contraseña
         <input id="loginPass" type="password" autocomplete="current-password" required placeholder="Contraseña">
@@ -32,6 +32,7 @@
       <p id="loginError" class="error hidden"></p>
       <button class="btn primary big" type="submit">Entrar</button>
     </form>
+    <p class="app-version">Versión __APP_VERSION__</p>
   </div>
 </section>
 
@@ -75,6 +76,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=4"></script>
+<script src="/app.js?v=5"></script>
 </body>
 </html>

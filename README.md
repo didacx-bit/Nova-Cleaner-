@@ -108,6 +108,70 @@ npm test           # prueba automática completa
 Sin `DATABASE_URL`, usa una base de datos SQLite local para probar.
 Con `DATABASE_URL` (Postgres de Neon), usa esa, igual que en Render.
 
+## Versión de la aplicación
+
+La versión se ve en la pantalla de inicio (debajo del botón **Entrar**,
+por ejemplo «Versión 1.1») y también al final de **Ajustes**. Así, si algo
+falla, Diego y Juanan pueden decir qué versión está viendo cada uno.
+
+La versión se define en **un solo sitio**: el campo `"version"` de
+`package.json`. El servidor la lee de ahí y la pinta en la pantalla de
+inicio; no hay que tocar ningún otro archivo. Un `1.1.0` se muestra como
+«Versión 1.1» y un `1.1.1` como «Versión 1.1.1».
+
+**Al preparar cada subida nueva:** subir ese número antes de subir el
+código a GitHub (un arreglo pequeño: `1.1.0` → `1.1.1`; una mejora:
+`1.1.0` → `1.2.0`). Al abrir la app tras publicarse debe verse el número
+nuevo; si se sigue viendo el antiguo, la subida aún no ha llegado o el
+móvil está enseñando una copia vieja (cerrar la pestaña/app y volver a
+abrir).
+
+## Copia de seguridad y cómo echar para atrás una subida
+
+No hace falta guardar copias a mano del código: **cada subida a GitHub
+queda guardada para siempre** en el historial del repositorio
+(`didacx-bit/Nova-Cleaner-`), como una foto de cómo estaba la app en ese
+momento. Echar para atrás es volver a una de esas fotos; Render detecta
+el cambio y republica la app solo, en unos minutos.
+
+Para que cada versión sea fácil de encontrar, conviene **etiquetar cada
+subida** con su número (por ejemplo `v1.1`): en GitHub, **Releases →
+Draft a new release → Choose a tag**, escribir `v1.1`, título «Versión
+1.1» y **Publish release**. La etiqueta queda pegada a esa foto del
+código. (La versión anterior a mostrar el número en pantalla es la 1.0.)
+
+### Si una subida sale mal
+
+1. **Lo más rápido:** decirle a Jarvis «echa para atrás la última subida
+   de Nova Cleaner». Jarvis vuelve en GitHub a la foto anterior (la
+   etiqueta `v1.0`, `v1.1`… que corresponda) y Render republica esa
+   versión. Al abrir la app, el número de la pantalla de inicio debe
+   volver a ser el de la versión anterior: esa es la señal de que el
+   retroceso ha llegado.
+2. **A mano en GitHub:** en el repositorio, **Commits**, abrir la subida
+   mala y usar **Revert** (o pedir a Jarvis que lo haga), lo que crea una
+   subida nueva que deshace la anterior sin borrar el historial.
+3. **A mano en Render:** en el servicio, **Deploys**, se puede volver a
+   desplegar una publicación anterior si Render ofrece esa opción. Ojo:
+   esto solo cambia lo publicado en ese momento; la siguiente subida a
+   GitHub volvería a poner el código nuevo, así que el arreglo de fondo
+   es siempre el paso 1 o el 2.
+
+### ¿Se pierden las incidencias al echar para atrás?
+
+**No, en condiciones normales.** Las incidencias, las fotos, los usuarios
+y las contraseñas viven en la base de datos de **Neon**, separada del
+código. Volver a una versión anterior del código no toca Neon: todo sigue
+ahí, y lo creado mientras la versión mala estuvo publicada también se
+conserva.
+
+El único matiz: si una versión nueva **cambia la estructura de la base de
+datos** (añade o quita columnas/tablas de forma incompatible), la versión
+anterior podría no entender los datos nuevos. Por eso, antes de una
+subida que toque la base de datos, conviene hacer antes una copia en Neon
+(una rama/copia del proyecto desde su panel) y probarla en local. Los
+cambios normales de pantallas, textos o botones no tienen este problema.
+
 ## Variables de entorno
 
 | Variable | Para qué |
