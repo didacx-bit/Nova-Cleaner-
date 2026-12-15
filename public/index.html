@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="Nova Cleaner">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
-<link rel="stylesheet" href="/styles.css?v=5">
+<link rel="stylesheet" href="/styles.css?v=6">
 </head>
 <body data-app-version="__APP_VERSION__">
 
@@ -76,6 +76,13 @@
   </div>
 </div>
 
-<script src="/app.js?v=5"></script>
+<!-- VISOR DE FOTOS AMPLIADAS -->
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Foto ampliada">
+  <button id="lightboxClose" class="lightbox-close" type="button" aria-label="Cerrar foto">✕</button>
+  <img id="lightboxImg" alt="Foto ampliada">
+  <p class="lightbox-hint">Doble toque o pellizca para ampliar · Toca fuera o la ✕ para cerrar</p>
+</div>
+
+<script src="/app.js?v=6"></script>
 </body>
 </html>

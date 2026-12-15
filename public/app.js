@@ -51,6 +51,123 @@ function closeModal() { $('#modal').classList.add('hidden'); }
 $('#modalClose').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 
+/* ---------- Visor de fotos ampliadas ----------
+   Al pinchar cualquier foto (miniatura de la lista, fotos del detalle
+   y vista previa al crear) se abre a pantalla completa. Se cierra con
+   la ✕, tocando fuera de la foto o con Escape. Doble toque o pellizco
+   con dos dedos amplía (hasta 4×) y arrastrando se mueve la foto
+   ampliada; con la rueda del ratón también se amplía en escritorio. */
+const lightbox = $('#lightbox');
+const lightboxImg = $('#lightboxImg');
+let lbScale = 1, lbX = 0, lbY = 0;
+const lbPointers = new Map();
+let lbPinchDist = 0, lbPinchScale = 1, lbLastTap = 0, lbSuppressClick = false;
+
+function lbApply() {
+  const maxX = Math.max(0, (lbScale - 1) * window.innerWidth / 2);
+  const maxY = Math.max(0, (lbScale - 1) * window.innerHeight / 2);
+  lbX = Math.min(maxX, Math.max(-maxX, lbX));
+  lbY = Math.min(maxY, Math.max(-maxY, lbY));
+  lightboxImg.style.transform = `translate(${lbX}px, ${lbY}px) scale(${lbScale})`;
+}
+function lbReset() {
+  lbScale = 1; lbX = 0; lbY = 0;
+  lbPointers.clear();
+  lbApply();
+}
+function openLightbox(src, alt) {
+  lightboxImg.src = src;
+  lightboxImg.alt = alt || 'Foto ampliada';
+  lbReset();
+  lightbox.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+function closeLightbox() {
+  lightbox.classList.add('hidden');
+  lightboxImg.removeAttribute('src');
+  document.body.style.overflow = '';
+  lbReset();
+}
+$('#lightboxClose').onclick = closeLightbox;
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) closeLightbox();
+});
+/* En fase de captura para que pinchar la miniatura de la lista abra la
+   foto y no el detalle de la incidencia (la tarjeta entera es un botón). */
+document.addEventListener('click', (e) => {
+  const img = e.target.closest && e.target.closest('img.zoomable');
+  if (!img) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openLightbox(img.currentSrc || img.src, img.alt);
+}, true);
+/* Tocar fuera de la foto cierra (salvo si venía de arrastrar/ampliar). */
+lightbox.addEventListener('click', (e) => {
+  if (lbSuppressClick) { lbSuppressClick = false; return; }
+  if (e.target === lightbox) closeLightbox();
+});
+lightbox.addEventListener('pointerdown', (e) => {
+  if (e.target.id === 'lightboxClose') return;
+  /* Sin setPointerCapture: capturando, los toques sobre la foto se
+     atribuirían al fondo y cerrarían el visor en vez de ampliar. */
+  if (lbPointers.size === 0) lbSuppressClick = false;
+  lbPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  if (lbPointers.size === 2) {
+    const [a, b] = [...lbPointers.values()];
+    lbPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    lbPinchScale = lbScale;
+  }
+});
+lightbox.addEventListener('pointermove', (e) => {
+  const p = lbPointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (lbPointers.size === 2) {
+    const [a, b] = [...lbPointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (lbPinchDist > 0) {
+      lbScale = Math.min(4, Math.max(1, lbPinchScale * dist / lbPinchDist));
+      if (lbScale === 1) { lbX = 0; lbY = 0; }
+      lbApply();
+    }
+  } else if (lbScale > 1) {
+    lbX += dx; lbY += dy;
+    lbApply();
+  }
+});
+function lbPointerEnd(e) {
+  const p = lbPointers.get(e.pointerId);
+  if (!p) return;
+  const moved = Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 10;
+  const wasSingle = lbPointers.size === 1;
+  lbPointers.delete(e.pointerId);
+  if (moved || !wasSingle) { lbSuppressClick = true; return; }
+  /* Doble toque sobre la foto: alterna entre tamaño completo y 2,5×
+     centrado en el punto tocado. */
+  if (e.target === lightboxImg) {
+    const now = Date.now();
+    if (now - lbLastTap < 350) {
+      lbLastTap = 0;
+      if (lbScale > 1) lbReset();
+      else {
+        lbScale = 2.5;
+        lbX = (1 - lbScale) * (e.clientX - window.innerWidth / 2);
+        lbY = (1 - lbScale) * (e.clientY - window.innerHeight / 2);
+        lbApply();
+      }
+    } else lbLastTap = now;
+  }
+}
+lightbox.addEventListener('pointerup', lbPointerEnd);
+lightbox.addEventListener('pointercancel', lbPointerEnd);
+lightbox.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  lbScale = Math.min(4, Math.max(1, lbScale * (e.deltaY < 0 ? 1.12 : 0.89)));
+  if (lbScale === 1) { lbX = 0; lbY = 0; }
+  lbApply();
+}, { passive: false });
+
 /* ---------- Sesión ---------- */
 async function boot() {
   try {
@@ -104,7 +221,7 @@ async function loadList() {
   $('#list').innerHTML = incidents.map((i) => `
     <button class="card" data-id="${i.id}" type="button">
       ${i.cover_photo_id
-        ? `<img src="/api/photos/${i.cover_photo_id}" alt="Foto de la incidencia">`
+        ? `<img class="zoomable" src="/api/photos/${i.cover_photo_id}" alt="Foto de la incidencia" title="Pincha para ampliar">`
         : '<div class="no-photo">🧹</div>'}
       <div>
         <h3>${esc(i.title)}</h3>
@@ -145,7 +262,7 @@ function incidentForm(i = null) {
       </label>
       ${i ? '' : `<label>Foto del desperfecto
         <input name="photo" type="file" accept="image/*">
-      </label><img id="photoPreview" class="photo-preview hidden" alt="Vista previa">`}
+      </label><img id="photoPreview" class="photo-preview zoomable hidden" alt="Vista previa" title="Pincha para ampliar">`}
       <p class="error hidden" id="formError"></p>
       <div class="actions">
         <button class="btn" type="button" onclick="document.querySelector('#modal').classList.add('hidden')">Cancelar</button>
@@ -211,7 +328,7 @@ async function showDetail(id) {
     <div class="photos">
       ${photos.map((p) => `
         <figure>
-          <img src="/api/photos/${p.id}" alt="Foto de seguimiento">
+          <img class="zoomable" src="/api/photos/${p.id}" alt="Foto de seguimiento" title="Pincha para ampliar">
           ${(isAdmin || p.uploaded_by === me.username)
             ? `<button class="del" data-del-photo="${p.id}" type="button" title="Eliminar foto">✕</button>` : ''}
           <figcaption>${esc(p.uploaded_by)} · ${fmtDate(p.created_at)}</figcaption>

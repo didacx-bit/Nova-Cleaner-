@@ -109,3 +109,21 @@ textarea{min-height:90px;resize:vertical}
 .status-row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.8rem}
 .status-row .btn{flex:1 1 0;min-width:0;padding-left:.4rem;padding-right:.4rem}
 .status-row .btn.active{outline:3px solid rgba(18,165,180,.35)}
+
+/* Visor de fotos ampliadas: pantalla completa, pensado para móvil.
+   touch-action:none deja que el pellizco y el arrastre los gestione
+   el visor (doble toque / dos dedos) y no el zoom de la página. */
+img.zoomable{cursor:zoom-in}
+.lightbox{position:fixed;inset:0;z-index:50;background:rgba(5,20,25,.94);
+  display:flex;align-items:center;justify-content:center;
+  touch-action:none;overscroll-behavior:contain}
+.lightbox img{max-width:100vw;max-height:100dvh;width:auto;height:auto;object-fit:contain;
+  user-select:none;-webkit-user-drag:none;touch-action:none;will-change:transform}
+.lightbox-close{position:absolute;z-index:2;
+  top:calc(.7rem + env(safe-area-inset-top));right:.7rem;
+  border:none;border-radius:50%;width:44px;height:44px;cursor:pointer;
+  background:rgba(255,255,255,.92);color:var(--ink);font-size:1.15rem}
+.lightbox-hint{position:absolute;left:0;right:0;margin:0;padding:0 1rem;
+  bottom:calc(.7rem + env(safe-area-inset-bottom));text-align:center;
+  color:rgba(255,255,255,.88);font-size:.82rem;pointer-events:none;
+  text-shadow:0 1px 4px rgba(0,0,0,.7)}
