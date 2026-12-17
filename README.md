@@ -4,12 +4,21 @@ Aplicación web para registrar y seguir incidencias de mantenimiento entre
 dos personas: **Diego (administrador)** y **Juanan (usuario)**.
 
 - Login con usuario y contraseña y roles administrador/usuario.
+- **Urbanizaciones** (v1.3): cada incidencia pertenece a una (NovaTerra y
+  dos de ejemplo al principio; Juanan y el administrador pueden crear
+  nuevas, renombrar y desactivar las de ejemplo). Lista con filtro por
+  urbanización y selector al crear. Las incidencias anteriores a v1.3
+  quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita
   a mano, prioridad y hora automática.
 - Lista con buscador y filtro por estado: pendiente → iniciada → finalizada.
 - Editar, notas de seguimiento, fotos adicionales e historial completo.
 - Eliminar y reabrir finalizadas: solo el administrador.
 - Logo de Nova Cleaner en el login y en la cabecera.
+- **Integración con NovaTerra** (v1.3): lo que un vecino registra en la
+  app de NovaTerra aparece aquí en su urbanización; el estado que se
+  ponga aquí se refleja allí. Las notas de aquí son personales y no se
+  ven en NovaTerra; lo dado de alta aquí se queda solo aquí.
 
 ## Dónde se aloja (gratis) y por qué
 
@@ -172,6 +181,46 @@ subida que toque la base de datos, conviene hacer antes una copia en Neon
 (una rama/copia del proyecto desde su panel) y probarla en local. Los
 cambios normales de pantallas, textos o botones no tienen este problema.
 
+## Integración con NovaTerra (v1.3)
+
+Nova Cleaner da servicio a varias urbanizaciones y NovaTerra es una
+de ellas. Cuando un vecino registra una incidencia o petición en la
+app de NovaTerra, aparece aquí dentro de la urbanización **NovaTerra**
+(con foto y autor: nombre + vivienda). También llegan su edición,
+eliminación, fotos y notas. El **estado** que Juanan o Diego pongan
+aquí se refleja en NovaTerra (vecino y presidente lo ven).
+
+Lo que **no** viaja: las notas y fotos de seguimiento de Nova Cleaner
+son personales de Juanan y no se ven en NovaTerra, y las incidencias
+dadas de alta aquí se quedan solo aquí, aunque se elija la
+urbanización NovaTerra.
+
+Si el vecino elimina su incidencia en NovaTerra: si la copia sigue
+pendiente aquí, se elimina también; si ya está iniciada o finalizada,
+se conserva desvinculada como historial de trabajo. Si el
+administrador elimina aquí la copia, en NovaTerra no se elimina nada
+y la copia no resucita aunque el vecino edite después.
+
+Mecanismo: API interna entre los dos servicios con un **secreto
+compartido** y cola de reintentos en cada app. Si NovaTerra duerme
+(Render Free) o falla, el aviso de estado se reintenta solo; a Juanan
+no se le bloquea nada. Orden recomendado al publicar: primero Nova
+Cleaner v1.3 con sus variables, después NovaTerra v1.8 con las suyas.
+
+Variables a poner en Render (las pega Diego en el panel, nunca en el
+código ni en el chat):
+
+| Servicio Render | Variable | Valor |
+|---|---|---|
+| Nova Cleaner | `SYNC_SECRET` | Secreto compartido (largo, 24+ caracteres) |
+| Nova Cleaner | `NOVATERRA_URL` | `https://comunidad-novaterra.onrender.com` |
+| `comunidad-novaterra` | `SYNC_SECRET` | **El mismo** secreto |
+| `comunidad-novaterra` | `NOVA_CLEANER_URL` | `https://nova-cleaner.onrender.com` |
+
+Sin las variables, cada app funciona igual sin sincronizar y los
+avisos quedan en cola; al ponerlas, la cola acumulada se envía.
+`/healthz` devuelve `sync: true/false` en ambas apps.
+
 ## Variables de entorno
 
 | Variable | Para qué |
@@ -179,9 +228,11 @@ cambios normales de pantallas, textos o botones no tienen este problema.
 | `DATABASE_URL` | Cadena de conexión Postgres de Neon. Sin ella, SQLite local. |
 | `PORT` | Puerto del servidor (Render lo pone solo). |
 | `ADMIN_PASSWORD` / `JUANAN_PASSWORD` | Opcionales: contraseñas iniciales solo la primera vez que arranca. Después se cambian en Ajustes. |
+| `SYNC_SECRET` | Secreto compartido con NovaTerra (el mismo en los dos servicios). Sin él no hay sincronización. |
+| `NOVATERRA_URL` | Dirección de NovaTerra, `https://comunidad-novaterra.onrender.com`. |
 
-Ningún secreto va en el código: `DATABASE_URL` se pega solo en el panel de
-Render.
+Ningún secreto va en el código: `DATABASE_URL` y `SYNC_SECRET` se pegan
+solo en el panel de Render.
 
 ## Estructura
 

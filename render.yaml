@@ -14,3 +14,11 @@ services:
       # en Render; nunca se guarda en el código.
       - key: DATABASE_URL
         sync: false
+      # Integración con NovaTerra (v1.3): secreto compartido (el MISMO
+      # valor en los dos servicios) y dirección de NovaTerra. Se pegan
+      # a mano en Render; sin ellas la app funciona igual y los avisos
+      # de estado quedan en cola. Ver README.
+      - key: SYNC_SECRET
+        sync: false
+      - key: NOVATERRA_URL
+        sync: false

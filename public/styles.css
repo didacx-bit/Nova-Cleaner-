@@ -127,3 +127,13 @@ img.zoomable{cursor:zoom-in}
   bottom:calc(.7rem + env(safe-area-inset-bottom));text-align:center;
   color:rgba(255,255,255,.88);font-size:.82rem;pointer-events:none;
   text-shadow:0 1px 4px rgba(0,0,0,.7)}
+.badge.urbanizacion{background:#e3f2f4;color:var(--turq-dark)}
+.badge.origen{background:#2e7d4f}
+.badge.ejemplo{background:#8a9ba3}
+.badge.inactiva{background:#b9c9ce;color:var(--ink)}
+.community-list{display:grid;gap:.6rem;margin:1rem 0}
+.community-row{display:flex;gap:.8rem;align-items:center;justify-content:space-between;
+  border:1px solid var(--line);border-radius:14px;padding:.8rem;background:#fff}
+.community-row>div{min-width:0}
+.community-actions{display:flex;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
+.community-actions .btn{padding:.4rem .7rem;font-size:.88rem}

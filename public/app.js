@@ -6,6 +6,7 @@ const $ = (s) => document.querySelector(s);
 const APP_VERSION = document.body.dataset.appVersion || '';
 let me = null;
 let incidents = [];
+let communities = [];
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -183,8 +184,22 @@ function showApp() {
   $('#loginView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#whoami').textContent = `${me.username} · ${me.role}`;
-  loadList();
+  loadCommunities().then(loadList).catch(alertErr);
 }
+async function loadCommunities() {
+  const data = await api('/api/communities');
+  communities = data.communities;
+  const filter = $('#communityFilter');
+  const current = filter.value;
+  filter.innerHTML = '<option value="">Todas las urbanizaciones</option>' +
+    communities.map((c) =>
+      `<option value="${esc(c.id)}">${esc(c.name)}${c.active ? '' : ' (desactivada)'}</option>`).join('');
+  filter.value = communities.some((c) => c.id === current) ? current : '';
+}
+const communityName = (i) => i.community_name ||
+  (communities.find((c) => c.id === i.community_id) || {}).name || 'Sin asignar';
+const authorLabel = (i) => i.external_id && i.external_author
+  ? i.external_author : i.created_by;
 $('#loginForm').onsubmit = async (e) => {
   e.preventDefault();
   $('#loginError').classList.add('hidden');
@@ -208,9 +223,10 @@ $('#logoutBtn').onclick = async () => {
 async function loadList() {
   const q = encodeURIComponent($('#search').value.trim());
   const status = encodeURIComponent($('#statusFilter').value);
-  const data = await api(`/api/incidents?q=${q}&status=${status}`);
+  const community = encodeURIComponent($('#communityFilter').value);
+  const data = await api(`/api/incidents?q=${q}&status=${status}&community=${community}`);
   incidents = data.incidents;
-  const all = status || q ? null : incidents;
+  const all = status || q || community ? null : incidents;
   const count = (s) => (all || incidents).filter((i) => i.status === s).length;
   $('#counts').innerHTML = all
     ? `<span>🟠 Pendientes: <strong>${count('pendiente')}</strong></span>
@@ -227,21 +243,41 @@ async function loadList() {
         <h3>${esc(i.title)}</h3>
         <span class="badge ${i.status}">${esc(i.status)}</span>
         <span class="badge prioridad-${i.priority}">prioridad ${esc(i.priority)}</span>
+        <span class="badge urbanizacion">${esc(communityName(i))}</span>
+        ${i.external_source === 'novaterra'
+          ? `<span class="badge origen">de NovaTerra${i.external_type === 'peticion' ? ' · petición' : ''}</span>` : ''}
         <div class="meta">📍 ${esc(i.location)}<br>
-        🕒 ${fmtDate(i.created_at)} · registrada por ${esc(i.created_by)}</div>
+        🕒 ${fmtDate(i.created_at)} · registrada por ${esc(authorLabel(i))}</div>
       </div>
     </button>`).join('');
   document.querySelectorAll('.card').forEach((c) => { c.onclick = () => showDetail(c.dataset.id); });
 }
 $('#search').addEventListener('input', () => loadList().catch(alertErr));
 $('#statusFilter').addEventListener('change', () => loadList().catch(alertErr));
+$('#communityFilter').addEventListener('change', () => loadList().catch(alertErr));
 function alertErr(err) { alert(err.message); }
 
 /* ---------- Crear / editar ---------- */
 function incidentForm(i = null) {
+  const lastCommunity = localStorage.getItem('nc-last-community') || '';
+  const selectedCommunity = i ? i.community_id : lastCommunity;
+  const communityOptions = communities
+    .filter((c) => c.active || c.id === selectedCommunity)
+    .map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCommunity ? 'selected' : ''}>
+      ${esc(c.name)}${c.active ? '' : ' (desactivada)'}</option>`).join('');
+  const fromNovaTerra = !!(i && i.external_id);
   openModal(`
     <h2>${i ? 'Editar incidencia' : 'Nueva incidencia'}</h2>
     <form id="incForm">
+      <label>Urbanización *
+        <select name="community_id" required ${fromNovaTerra ? 'disabled' : ''}>
+          <option value="" ${selectedCommunity ? '' : 'selected'} disabled>Elige la urbanización</option>
+          ${communityOptions}
+        </select>
+      </label>
+      ${fromNovaTerra
+        ? '<p class="meta">Viene de NovaTerra: se queda en su urbanización y los datos los actualiza el vecino desde allí.</p>'
+        : (!i ? '<p class="meta">Se guarda solo en Nova Cleaner, aunque elijas NovaTerra.</p>' : '')}
       <label>Título *
         <input name="title" required maxlength="140" value="${esc(i?.title || '')}"
           placeholder="Ej.: Fuga de agua en el baño">
@@ -286,11 +322,17 @@ function incidentForm(i = null) {
     const payload = {
       title: fd.get('title'), location: fd.get('location'),
       priority: fd.get('priority'), description: fd.get('description'),
+      community_id: fd.get('community_id') || (i ? i.community_id : ''),
       photoDataUrl,
     };
     try {
       if (i) await api(`/api/incidents/${i.id}`, { method: 'PUT', body: payload });
-      else await api('/api/incidents', { method: 'POST', body: payload });
+      else {
+        await api('/api/incidents', { method: 'POST', body: payload });
+        if (payload.community_id) {
+          localStorage.setItem('nc-last-community', payload.community_id);
+        }
+      }
       closeModal();
       await loadList();
       if (i) showDetail(i.id);
@@ -312,9 +354,16 @@ async function showDetail(id) {
     <h2>${esc(i.title)}</h2>
     <span class="badge ${i.status}">${esc(i.status)}</span>
     <span class="badge prioridad-${i.priority}">prioridad ${esc(i.priority)}</span>
-    <p class="meta">📍 ${esc(i.location)}<br>
-    🕒 Registrada el ${fmtDate(i.created_at)} por ${esc(i.created_by)}<br>
+    <span class="badge urbanizacion">${esc(communityName(i))}</span>
+    ${i.external_source === 'novaterra'
+      ? `<span class="badge origen">de NovaTerra${i.external_type === 'peticion' ? ' · petición' : ''}</span>` : ''}
+    <p class="meta">🏘️ ${esc(communityName(i))}<br>
+    📍 ${esc(i.location)}<br>
+    🕒 Registrada el ${fmtDate(i.created_at)} por ${esc(authorLabel(i))}<br>
     Última actualización: ${fmtDate(i.updated_at)}</p>
+    ${i.external_id
+      ? '<p class="meta">Registrada en NovaTerra: el estado que pongas aquí se refleja allí. Tus notas y fotos de seguimiento son solo de Nova Cleaner.</p>'
+      : ''}
     ${i.description ? `<p>${esc(i.description)}</p>` : ''}
 
     <h3>Cambiar estado</h3>
@@ -338,7 +387,7 @@ async function showDetail(id) {
       <input id="addPhoto" type="file" accept="image/*">
     </label>
 
-    <h3>Nota de seguimiento</h3>
+    <h3>Nota de seguimiento${i.external_id ? ' (solo Nova Cleaner)' : ''}</h3>
     <form id="noteForm">
       <textarea id="noteText" maxlength="1000" placeholder="Ej.: He ido a verlo, falta una pieza…"></textarea>
       <div class="actions"><button class="btn primary" type="submit">Añadir nota</button></div>
@@ -398,6 +447,77 @@ async function showDetail(id) {
     loadList();
   };
 }
+
+/* ---------- Urbanizaciones ---------- */
+async function showCommunities() {
+  await loadCommunities();
+  openModal(`
+    <h2>Urbanizaciones</h2>
+    <p class="meta">Nova Cleaner da servicio a estas urbanizaciones. Las de
+    NovaTerra llegan solas cuando un vecino registra una incidencia allí.
+    Puedes crear urbanizaciones nuevas; las de ejemplo se pueden renombrar
+    o desactivar cuando quieras.</p>
+    <div class="community-list">
+      ${communities.map((c) => `
+        <div class="community-row">
+          <div>
+            <strong>${esc(c.name)}</strong>
+            ${c.is_example ? '<span class="badge ejemplo">ejemplo</span>' : ''}
+            ${c.active ? '' : '<span class="badge inactiva">desactivada</span>'}
+            <div class="meta">${c.incident_count} incidencia(s)</div>
+          </div>
+          ${c.locked ? '' : `<div class="community-actions">
+            <button class="btn" type="button" data-rename-community="${esc(c.id)}">Renombrar</button>
+            <button class="btn" type="button" data-toggle-community="${esc(c.id)}">
+              ${c.active ? 'Desactivar' : 'Activar'}</button>
+          </div>`}
+        </div>`).join('')}
+    </div>
+    <h3>Nueva urbanización</h3>
+    <form id="communityForm">
+      <label>Nombre
+        <input name="name" required maxlength="80" placeholder="Ej.: Residencial Las Palmeras">
+      </label>
+      <p class="error hidden" id="communityError"></p>
+      <div class="actions"><button class="btn primary" type="submit">Crear urbanización</button></div>
+    </form>`);
+  $('#communityForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = new FormData(e.target).get('name');
+    try {
+      await api('/api/communities', { method: 'POST', body: { name } });
+      await loadList();
+      showCommunities();
+    } catch (err) {
+      const el = $('#communityError');
+      el.textContent = err.message;
+      el.classList.remove('hidden');
+    }
+  };
+  document.querySelectorAll('[data-rename-community]').forEach((b) => {
+    b.onclick = async () => {
+      const c = communities.find((x) => x.id === b.dataset.renameCommunity);
+      const name = prompt('Nombre de la urbanización', c.name.replace(/ \(ejemplo\)$/, ''));
+      if (!name || !name.trim()) return;
+      try {
+        await api(`/api/communities/${c.id}`, { method: 'PUT', body: { name: name.trim() } });
+        await loadList();
+        showCommunities();
+      } catch (err) { alertErr(err); }
+    };
+  });
+  document.querySelectorAll('[data-toggle-community]').forEach((b) => {
+    b.onclick = async () => {
+      const c = communities.find((x) => x.id === b.dataset.toggleCommunity);
+      try {
+        await api(`/api/communities/${c.id}`, { method: 'PUT', body: { active: !c.active } });
+        await loadList();
+        showCommunities();
+      } catch (err) { alertErr(err); }
+    };
+  });
+}
+$('#communitiesBtn').onclick = () => showCommunities().catch(alertErr);
 
 /* ---------- Ajustes ---------- */
 $('#settingsBtn').onclick = () => {

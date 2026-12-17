@@ -6,6 +6,15 @@
  *   plan gratuito de Render se borra al reiniciar/dormir el servicio.
  * - Local (sin DATABASE_URL): usa SQLite (node:sqlite) en data/local.db,
  *   para poder probarla sin cuentas ni servicios externos.
+ * - Urbanizaciones (v1.3): cada incidencia pertenece a una urbanización
+ *   (NovaTerra y dos de ejemplo al principio; Juanan y el administrador
+ *   pueden crear más). Las incidencias que un vecino registra en la app
+ *   de NovaTerra aparecen aquí dentro de la urbanización NovaTerra, y el
+ *   cambio de estado que se haga aquí se refleja allí. Las notas de
+ *   aquí son personales de Nova Cleaner: nunca viajan a NovaTerra. Las
+ *   incidencias dadas de alta aquí se quedan solo aquí. La sincronización
+ *   es por API interna con secreto compartido (SYNC_SECRET) y cola de
+ *   reintentos; ver README, «Integración con NovaTerra».
  */
 const http = require('http');
 const fs = require('fs');
@@ -22,6 +31,20 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_DAYS = 30;
 const MAX_BODY = 4 * 1024 * 1024; // 4 MB (foto ya comprimida en el móvil)
 const MAX_PHOTO = 1536 * 1024; // 1,5 MB por foto
+
+/* Integración con NovaTerra (v1.3): secreto compartido y dirección de
+ * la otra app, SOLO en variables de entorno (en Render las pega Diego;
+ * nunca en el código ni en el repo). Sin ellas la app funciona igual,
+ * sin sincronizar, y los avisos de estado quedan en cola. */
+const SYNC_SECRET = (process.env.SYNC_SECRET || '').trim();
+const NOVATERRA_URL = (process.env.NOVATERRA_URL || '').trim().replace(/\/+$/, '');
+const SYNC_TIMEOUT_MS = Math.max(500, Number(process.env.SYNC_TIMEOUT_MS) || 20000);
+const SYNC_RETRY_MS = Math.max(250, Number(process.env.SYNC_RETRY_MS) || 60000);
+const syncConfigured = SYNC_SECRET.length >= 16 && /^https?:\/\/[^/\s]+/.test(NOVATERRA_URL);
+if ((SYNC_SECRET || NOVATERRA_URL) && !syncConfigured) {
+  console.log('Sincronización con NovaTerra desactivada: revisa SYNC_SECRET ' +
+    '(16+ caracteres) y NOVATERRA_URL en el entorno (sin valores en los logs).');
+}
 
 /* ---------------- Base de datos (Postgres o SQLite) ---------------- */
 let db;
@@ -42,14 +65,15 @@ async function initDb() {
     };
   } else {
     const { DatabaseSync } = require('node:sqlite');
-    fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
-    const sqlite = new DatabaseSync(path.join(__dirname, 'data', 'local.db'));
+    const dbPath = process.env.SQLITE_PATH || path.join(__dirname, 'data', 'local.db');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const sqlite = new DatabaseSync(dbPath);
     db = {
       kind: 'sqlite',
       async query(sql, params = []) {
         const translated = sql.replace(/\$\d+/g, '?');
         const stmt = sqlite.prepare(translated);
-        if (/^\s*(select|with)/i.test(translated)) return stmt.all(...params);
+        if (/^\s*(select|with|pragma)/i.test(translated)) return stmt.all(...params);
         stmt.run(...params);
         return [];
       },
@@ -67,20 +91,184 @@ async function initDb() {
        id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
        location TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'media',
        status TEXT NOT NULL DEFAULT 'pendiente', created_by TEXT NOT NULL,
+       community_id TEXT NOT NULL DEFAULT '',
+       external_source TEXT NOT NULL DEFAULT '', external_id TEXT NOT NULL DEFAULT '',
+       external_type TEXT NOT NULL DEFAULT '', external_author TEXT NOT NULL DEFAULT '',
        created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS photos (
        id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, data ${blob} NOT NULL,
-       mime TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at TEXT NOT NULL)`,
+       mime TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at TEXT NOT NULL,
+       external_id TEXT NOT NULL DEFAULT '')`,
     `CREATE TABLE IF NOT EXISTS events (
        id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, username TEXT NOT NULL,
-       type TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL)`,
+       type TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
+       external_id TEXT NOT NULL DEFAULT '')`,
+    // Urbanizaciones a las que Nova Cleaner da servicio (v1.3).
+    `CREATE TABLE IF NOT EXISTS communities (
+       id TEXT PRIMARY KEY, name TEXT NOT NULL,
+       active INTEGER NOT NULL DEFAULT 1, is_example INTEGER NOT NULL DEFAULT 0,
+       created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '')`,
+    // Cola de avisos de estado hacia NovaTerra: si la otra app duerme
+    // (Render Free) o falla, el aviso se reintenta sin bloquear a Juanan.
+    `CREATE TABLE IF NOT EXISTS sync_outbox (
+       id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
+       attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+       created_at TEXT NOT NULL)`,
+    // Copias de NovaTerra eliminadas aquí por el administrador: no deben
+    // resucitar si el vecino edita después su incidencia en NovaTerra.
+    `CREATE TABLE IF NOT EXISTS sync_tombstones (
+       external_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)`,
   ];
   for (const t of tables) await db.query(t);
+
+  await migrateColumns(blob);
+  await seedCommunities();
 
   // Usuarios iniciales pedidos por Diego. Solo se crean la primera vez;
   // después las contraseñas se cambian desde Ajustes dentro de la app.
   await seedUser('admin', process.env.ADMIN_PASSWORD || 'admin', 'administrador');
   await seedUser('juanan', process.env.JUANAN_PASSWORD || 'juanan', 'usuario');
+}
+
+/*
+ * Migración de la base actual (v1.3): la base de producción ya tiene
+ * users/sessions/incidents/photos/events sin las columnas nuevas, y
+ * CREATE TABLE IF NOT EXISTS no las añade (lección de NovaTerra
+ * v1.1.1). Aquí se añaden las que falten, con DEFAULT, sin tocar ni
+ * borrar datos. Idempotente: en una base al día no hace nada.
+ */
+async function existingColumns(table) {
+  if (db.kind === 'postgres') {
+    const rows = await db.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = $1`, [table]);
+    return new Set(rows.map((r) => r.column_name));
+  }
+  const rows = await db.query(`PRAGMA table_info(${table})`);
+  return new Set(rows.map((r) => r.name));
+}
+async function migrateColumns(blob) {
+  const additions = {
+    users: [
+      ['username', "TEXT NOT NULL DEFAULT ''"],
+      ['password_hash', "TEXT NOT NULL DEFAULT ''"],
+      ['role', "TEXT NOT NULL DEFAULT 'usuario'"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    sessions: [
+      ['user_id', "TEXT NOT NULL DEFAULT ''"],
+      ['expires_at', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    incidents: [
+      ['title', "TEXT NOT NULL DEFAULT ''"],
+      ['description', "TEXT NOT NULL DEFAULT ''"],
+      ['location', "TEXT NOT NULL DEFAULT ''"],
+      ['priority', "TEXT NOT NULL DEFAULT 'media'"],
+      ['status', "TEXT NOT NULL DEFAULT 'pendiente'"],
+      ['created_by', "TEXT NOT NULL DEFAULT ''"],
+      ['community_id', "TEXT NOT NULL DEFAULT ''"],
+      ['external_source', "TEXT NOT NULL DEFAULT ''"],
+      ['external_id', "TEXT NOT NULL DEFAULT ''"],
+      ['external_type', "TEXT NOT NULL DEFAULT ''"],
+      ['external_author', "TEXT NOT NULL DEFAULT ''"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+      ['updated_at', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    photos: [
+      ['incident_id', "TEXT NOT NULL DEFAULT ''"],
+      ['data', `${blob} NOT NULL DEFAULT ''`],
+      ['mime', "TEXT NOT NULL DEFAULT ''"],
+      ['uploaded_by', "TEXT NOT NULL DEFAULT ''"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+      ['external_id', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    events: [
+      ['incident_id', "TEXT NOT NULL DEFAULT ''"],
+      ['username', "TEXT NOT NULL DEFAULT ''"],
+      ['type', "TEXT NOT NULL DEFAULT ''"],
+      ['message', "TEXT NOT NULL DEFAULT ''"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+      ['external_id', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    communities: [
+      ['name', "TEXT NOT NULL DEFAULT ''"],
+      ['active', 'INTEGER NOT NULL DEFAULT 1'],
+      ['is_example', 'INTEGER NOT NULL DEFAULT 0'],
+      ['created_by', "TEXT NOT NULL DEFAULT ''"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+    ],
+    sync_outbox: [
+      ['kind', "TEXT NOT NULL DEFAULT ''"],
+      ['payload', "TEXT NOT NULL DEFAULT ''"],
+      ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
+      ['last_error', "TEXT NOT NULL DEFAULT ''"],
+      ['created_at', "TEXT NOT NULL DEFAULT ''"],
+    ],
+  };
+  for (const [table, columns] of Object.entries(additions)) {
+    const existing = await existingColumns(table);
+    for (const [column, definition] of columns) {
+      if (existing.has(column)) continue;
+      const ifNotExists = db.kind === 'postgres' ? 'IF NOT EXISTS ' : '';
+      await db.query(`ALTER TABLE ${table} ADD COLUMN ${ifNotExists}${column} ${definition}`);
+      console.log(`Migración: columna ${table}.${column} añadida.`);
+    }
+  }
+  // Una copia de NovaTerra por incidencia de origen (idempotencia), y
+  // lo mismo para sus fotos y notas sincronizadas.
+  await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS incidents_external_idx
+    ON incidents (external_source, external_id) WHERE external_id <> ''`);
+  await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS photos_external_idx
+    ON photos (external_id) WHERE external_id <> ''`);
+  await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS events_external_idx
+    ON events (external_id) WHERE external_id <> ''`);
+}
+
+/* Urbanizaciones iniciales (decisión de Diego, 2026-12-17): NovaTerra
+ * y dos ficticias de ejemplo, que Juanan/Diego pueden renombrar o
+ * desactivar cuando quieran. La siembra es por id: no duplica ni pisa
+ * cambios. «Sin asignar» solo aparece si hay incidencias anteriores a
+ * las urbanizaciones (o si se crea una sin elegir): así ninguna
+ * incidencia vieja se atribuye a una urbanización que no es la suya;
+ * se puede mover editándola. */
+const NOVATERRA_COMMUNITY_ID = 'novaterra';
+const UNASSIGNED_COMMUNITY_ID = 'sin-asignar';
+async function ensureCommunity(id, name, isExample = 0, createdBy = '') {
+  const rows = await db.query('SELECT id FROM communities WHERE id = $1', [id]);
+  if (rows.length) return false;
+  await db.query(
+    `INSERT INTO communities (id, name, active, is_example, created_by, created_at)
+     VALUES ($1,$2,1,$3,$4,$5)`,
+    [id, name, isExample, createdBy, new Date().toISOString()]);
+  return true;
+}
+async function seedCommunities() {
+  await ensureCommunity(NOVATERRA_COMMUNITY_ID, 'NovaTerra');
+  await ensureCommunity('residencial-mirador', 'Residencial Mirador (ejemplo)', 1);
+  await ensureCommunity('jardines-del-sur', 'Jardines del Sur (ejemplo)', 1);
+  const orphans = await db.query(
+    "SELECT COUNT(*) AS n FROM incidents WHERE community_id = ''");
+  if (Number(orphans[0].n) > 0) {
+    await ensureCommunity(UNASSIGNED_COMMUNITY_ID, 'Sin asignar');
+    await db.query(
+      "UPDATE incidents SET community_id = $1 WHERE community_id = ''",
+      [UNASSIGNED_COMMUNITY_ID]);
+    console.log(`Urbanizaciones: ${orphans[0].n} incidencia(s) anteriores ` +
+      'quedan en «Sin asignar» (se pueden mover editándolas).');
+  }
+}
+async function getCommunity(id) {
+  const rows = await db.query('SELECT * FROM communities WHERE id = $1', [id]);
+  return rows[0] || null;
+}
+function publicCommunity(row) {
+  return {
+    id: row.id, name: row.name, active: Number(row.active) !== 0,
+    is_example: Number(row.is_example) === 1,
+    locked: row.id === NOVATERRA_COMMUNITY_ID || row.id === UNASSIGNED_COMMUNITY_ID,
+    incident_count: Number(row.incident_count || 0),
+    created_by: row.created_by || '', created_at: row.created_at,
+  };
 }
 
 function hashPassword(password) {
@@ -160,22 +348,259 @@ function parsePhoto(dataUrl) {
   if (data.length > MAX_PHOTO) throw Object.assign(new Error('La foto supera 1,5 MB'), { status: 413 });
   return { mime: m[1], data };
 }
-async function addEvent(incidentId, username, type, message) {
+async function addEvent(incidentId, username, type, message, externalId = '') {
+  const id = crypto.randomUUID();
   await db.query(
-    'INSERT INTO events (id, incident_id, username, type, message, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
-    [crypto.randomUUID(), incidentId, username, type, message, new Date().toISOString()]);
+    `INSERT INTO events (id, incident_id, username, type, message, created_at, external_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [id, incidentId, username, type, message, new Date().toISOString(), externalId]);
+  return id;
 }
 async function getIncident(id) {
-  const rows = await db.query('SELECT * FROM incidents WHERE id = $1', [id]);
+  const rows = await db.query(
+    `SELECT i.*, c.name AS community_name FROM incidents i
+     LEFT JOIN communities c ON c.id = i.community_id WHERE i.id = $1`, [id]);
+  return rows[0] || null;
+}
+async function getIncidentByExternal(externalId) {
+  const rows = await db.query(
+    `SELECT i.*, c.name AS community_name FROM incidents i
+     LEFT JOIN communities c ON c.id = i.community_id
+     WHERE i.external_source = 'novaterra' AND i.external_id = $1`, [externalId]);
   return rows[0] || null;
 }
 const STATUSES = ['pendiente', 'iniciada', 'finalizada'];
 const PRIORITIES = ['baja', 'media', 'alta'];
 
+/* ---------------- Sincronización con NovaTerra ----------------
+ * Entrada: NovaTerra avisa por POST /api/sync/novaterra con el secreto
+ * compartido en la cabecera x-sync-secret. Todo es idempotente por el
+ * id de origen: reintentar no duplica incidencias, fotos ni notas.
+ * Salida: solo el cambio de estado de una copia de NovaTerra vuelve
+ * allí, por la cola sync_outbox con reintentos. Las notas y fotos que
+ * Juanan añada aquí NO viajan (son personales de Nova Cleaner), y las
+ * incidencias dadas de alta aquí tampoco.
+ */
+function syncSecretOk(req) {
+  const given = String(req.headers['x-sync-secret'] || '');
+  if (!SYNC_SECRET || given.length !== SYNC_SECRET.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(SYNC_SECRET));
+}
+async function enqueueSync(kind, payload) {
+  await db.query(
+    'INSERT INTO sync_outbox (id, kind, payload, created_at) VALUES ($1,$2,$3,$4)',
+    [crypto.randomUUID(), kind, JSON.stringify(payload), new Date().toISOString()]);
+}
+let syncProcessing = false;
+async function processSyncOutbox() {
+  if (!syncConfigured || syncProcessing) return { pending: -1 };
+  syncProcessing = true;
+  try {
+    const rows = await db.query(
+      'SELECT * FROM sync_outbox ORDER BY created_at ASC, id ASC');
+    for (const row of rows) {
+      let payload;
+      try { payload = JSON.parse(row.payload); } catch { payload = {}; }
+      try {
+        const res = await fetch(`${NOVATERRA_URL}/api/sync/nova-cleaner/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-sync-secret': SYNC_SECRET },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+        });
+        if (res.ok) {
+          await db.query('DELETE FROM sync_outbox WHERE id = $1', [row.id]);
+          continue;
+        }
+        // 400/404: el aviso ya no tiene destino (p. ej. el vecino la
+        // eliminó en NovaTerra); reintentarlo no lo arregla.
+        if (res.status === 400 || res.status === 404) {
+          await db.query('DELETE FROM sync_outbox WHERE id = $1', [row.id]);
+          console.log(`Aviso de estado a NovaTerra descartado (HTTP ${res.status}).`);
+          continue;
+        }
+        throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        await db.query(
+          'UPDATE sync_outbox SET attempts = attempts + 1, last_error = $1 WHERE id = $2',
+          [String(err.message || err).slice(0, 200), row.id]).catch(() => {});
+        console.log('Aviso de estado a NovaTerra pendiente de reintento.');
+        break; // en orden: el siguiente espera a este
+      }
+    }
+  } finally {
+    syncProcessing = false;
+  }
+  const left = await db.query('SELECT COUNT(*) AS n FROM sync_outbox');
+  return { pending: Number(left[0].n) || 0 };
+}
+function triggerSync() {
+  processSyncOutbox().catch((err) =>
+    console.log(`Sincronización con NovaTerra: ${err.message}`));
+}
+
+// Recibe un aviso de NovaTerra (alta/edición, estado del administrador,
+// eliminación, foto o nota del vecino). Devuelve siempre JSON.
+async function syncFromNovaTerra(req, res) {
+  if (!SYNC_SECRET) {
+    return sendJson(res, 503, { error: 'Sincronización no configurada en el servidor' });
+  }
+  if (!syncSecretOk(req)) return sendJson(res, 401, { error: 'Secreto no válido' });
+  const body = await readBody(req);
+  const kind = cleanText(body.kind, 30);
+  const externalId = cleanText(body.external_id, 100);
+  if (!externalId) return sendJson(res, 400, { error: 'Falta el id de origen' });
+  await ensureCommunity(NOVATERRA_COMMUNITY_ID, 'NovaTerra');
+
+  if (kind === 'upsert') {
+    const tomb = await db.query(
+      'SELECT external_id FROM sync_tombstones WHERE external_id = $1', [externalId]);
+    if (tomb.length) return sendJson(res, 200, { ok: true, skipped: 'eliminada-en-nova-cleaner' });
+    const title = cleanText(body.title, 140);
+    if (!title) return sendJson(res, 400, { error: 'Falta el título' });
+    const fields = {
+      title,
+      description: cleanText(body.description, 2000),
+      location: cleanText(body.location, 300) || 'NovaTerra',
+      priority: PRIORITIES.includes(body.priority) ? body.priority : 'media',
+      external_type: body.type === 'peticion' ? 'peticion' : 'incidencia',
+      external_author: cleanText(body.author, 200),
+    };
+    const existing = await getIncidentByExternal(externalId);
+    const now = new Date().toISOString();
+    if (existing) {
+      // Edición del vecino: se actualizan los datos, pero NO el estado
+      // (lo lleva Juanan aquí) ni las notas/fotos de Nova Cleaner.
+      await db.query(
+        `UPDATE incidents SET title=$1, description=$2, location=$3, priority=$4,
+           external_type=$5, external_author=$6, community_id=$7, updated_at=$8
+         WHERE id=$9`,
+        [fields.title, fields.description, fields.location, fields.priority,
+         fields.external_type, fields.external_author, NOVATERRA_COMMUNITY_ID,
+         now, existing.id]);
+      await addEvent(existing.id, 'NovaTerra', 'editada', 'Actualizada desde NovaTerra');
+      return sendJson(res, 200, { ok: true, incident_id: existing.id, created: false });
+    }
+    const id = crypto.randomUUID();
+    const createdAt = cleanText(body.created_at, 40) || now;
+    await db.query(
+      `INSERT INTO incidents (id, title, description, location, priority, status,
+         created_by, community_id, external_source, external_id, external_type,
+         external_author, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,'novaterra',$7,'novaterra',$8,$9,$10,$11,$12)`,
+      [id, fields.title, fields.description, fields.location, fields.priority,
+       STATUSES.includes(body.status) ? body.status : 'pendiente',
+       NOVATERRA_COMMUNITY_ID, externalId, fields.external_type,
+       fields.external_author, createdAt, now]);
+    await addEvent(id, 'NovaTerra', 'creada',
+      `${fields.external_type === 'peticion' ? 'Petición' : 'Incidencia'} registrada en NovaTerra` +
+      (fields.external_author ? ` por ${fields.external_author}` : ''));
+    if (body.photo && body.photo.dataUrl) {
+      const photo = parsePhoto(body.photo.dataUrl);
+      if (photo) {
+        await db.query(
+          `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [crypto.randomUUID(), id, photo.data, photo.mime,
+           fields.external_author || 'NovaTerra', createdAt,
+           cleanText(body.photo.external_photo_id, 100)]);
+      }
+    }
+    return sendJson(res, 201, { ok: true, incident_id: id, created: true });
+  }
+
+  const incident = await getIncidentByExternal(externalId);
+
+  if (kind === 'status') {
+    // El administrador cambió el estado en NovaTerra: se refleja aquí
+    // sin generar aviso de vuelta (esto ya es el aviso).
+    if (!incident) return sendJson(res, 200, { ok: true, skipped: 'sin-copia' });
+    const status = body.status;
+    if (!STATUSES.includes(status)) return sendJson(res, 400, { error: 'Estado no válido' });
+    if (incident.status !== status) {
+      await db.query('UPDATE incidents SET status=$1, updated_at=$2 WHERE id=$3',
+        [status, new Date().toISOString(), incident.id]);
+      await addEvent(incident.id, 'NovaTerra', 'estado',
+        `Estado cambiado a «${status}» en NovaTerra`);
+    }
+    return sendJson(res, 200, { ok: true, incident_id: incident.id });
+  }
+
+  if (kind === 'delete') {
+    // El vecino (o el administrador) la eliminó en NovaTerra. Si aquí
+    // aún está pendiente, la copia se elimina también: Juanan no debe
+    // trabajar en algo retirado. Si ya está iniciada o finalizada, la
+    // copia se conserva como historial de trabajo, desvinculada.
+    if (!incident) return sendJson(res, 200, { ok: true, skipped: 'sin-copia' });
+    if (incident.status === 'pendiente') {
+      await db.query('DELETE FROM photos WHERE incident_id = $1', [incident.id]);
+      await db.query('DELETE FROM events WHERE incident_id = $1', [incident.id]);
+      await db.query('DELETE FROM incidents WHERE id = $1', [incident.id]);
+      return sendJson(res, 200, { ok: true, deleted: true });
+    }
+    await db.query(
+      "UPDATE incidents SET external_id = '', updated_at = $1 WHERE id = $2",
+      [new Date().toISOString(), incident.id]);
+    await addEvent(incident.id, 'NovaTerra', 'sistema',
+      'Eliminada en NovaTerra; se conserva aquí porque ya estaba ' +
+      `${incident.status}. Ya no se sincroniza.`);
+    return sendJson(res, 200, { ok: true, kept: true });
+  }
+
+  if (kind === 'photo') {
+    if (!incident) return sendJson(res, 404, { error: 'Copia no encontrada' });
+    const externalPhotoId = cleanText(body.photo && body.photo.external_photo_id, 100);
+    if (!externalPhotoId) return sendJson(res, 400, { error: 'Falta el id de la foto' });
+    const dup = await db.query('SELECT id FROM photos WHERE external_id = $1', [externalPhotoId]);
+    if (dup.length) return sendJson(res, 200, { ok: true, photo_id: dup[0].id, created: false });
+    const photo = parsePhoto(body.photo.dataUrl);
+    if (!photo) return sendJson(res, 400, { error: 'Falta la foto' });
+    const photoId = crypto.randomUUID();
+    await db.query(
+      `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [photoId, incident.id, photo.data, photo.mime,
+       cleanText(body.author, 200) || 'NovaTerra', new Date().toISOString(), externalPhotoId]);
+    await addEvent(incident.id, 'NovaTerra', 'foto', 'Foto añadida en NovaTerra');
+    return sendJson(res, 201, { ok: true, photo_id: photoId, created: true });
+  }
+
+  if (kind === 'photo-delete') {
+    const externalPhotoId = cleanText(body.external_photo_id, 100);
+    if (externalPhotoId) {
+      await db.query('DELETE FROM photos WHERE external_id = $1', [externalPhotoId]);
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (kind === 'note') {
+    // Nota del vecino en NovaTerra: Juanan la ve aquí. Al revés no:
+    // las notas de Nova Cleaner son personales y no viajan.
+    if (!incident) return sendJson(res, 404, { error: 'Copia no encontrada' });
+    const externalNoteId = cleanText(body.external_note_id, 100);
+    const message = cleanText(body.message, 1000);
+    if (!externalNoteId || !message) return sendJson(res, 400, { error: 'Nota no válida' });
+    const dup = await db.query('SELECT id FROM events WHERE external_id = $1', [externalNoteId]);
+    if (dup.length) return sendJson(res, 200, { ok: true, created: false });
+    await addEvent(incident.id, cleanText(body.author, 200) || 'NovaTerra',
+      'nota', message, externalNoteId);
+    await db.query('UPDATE incidents SET updated_at=$1 WHERE id=$2',
+      [new Date().toISOString(), incident.id]);
+    return sendJson(res, 201, { ok: true, created: true });
+  }
+
+  return sendJson(res, 400, { error: 'Tipo de aviso no válido' });
+}
+
 /* ---------------- API ---------------- */
 async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
   const method = req.method;
+
+  // Aviso interno de NovaTerra (sin sesión: secreto compartido).
+  if (parts[1] === 'sync' && parts[2] === 'novaterra' && method === 'POST') {
+    return syncFromNovaTerra(req, res);
+  }
 
   if (parts[1] === 'login' && method === 'POST') {
     const body = await readBody(req);
@@ -227,6 +652,74 @@ async function api(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
+  /* ---------- Urbanizaciones (v1.3) ----------
+   * Juanan y el administrador pueden crear urbanizaciones nuevas y
+   * renombrar/desactivar las de ejemplo o las creadas. NovaTerra y
+   * «Sin asignar» están bloqueadas (la primera es la sincronizada).
+   * No se borran: se desactivan, para no perder el historial. */
+  if (parts[1] === 'communities' && !parts[2] && method === 'GET') {
+    const rows = await db.query(
+      `SELECT c.*, COUNT(i.id) AS incident_count FROM communities c
+       LEFT JOIN incidents i ON i.community_id = c.id
+       GROUP BY c.id, c.name, c.active, c.is_example, c.created_by, c.created_at`);
+    const order = (c) => c.id === NOVATERRA_COMMUNITY_ID ? 0
+      : c.id === UNASSIGNED_COMMUNITY_ID ? 2 : 1;
+    const communities = rows.map(publicCommunity)
+      .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name, 'es'));
+    return sendJson(res, 200, { communities });
+  }
+  if (parts[1] === 'communities' && !parts[2] && method === 'POST') {
+    const body = await readBody(req);
+    const name = cleanText(body.name, 80);
+    if (name.length < 2) return sendJson(res, 400, { error: 'Pon el nombre de la urbanización' });
+    const all = await db.query('SELECT name FROM communities');
+    if (all.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      return sendJson(res, 409, { error: `Ya existe una urbanización «${name}»` });
+    }
+    const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'urbanizacion';
+    let id = slug;
+    if (await getCommunity(id)) id = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    await db.query(
+      `INSERT INTO communities (id, name, active, is_example, created_by, created_at)
+       VALUES ($1,$2,1,0,$3,$4)`,
+      [id, name, user.username, new Date().toISOString()]);
+    return sendJson(res, 201, { community: publicCommunity(await getCommunity(id)) });
+  }
+  if (parts[1] === 'communities' && parts[2] && method === 'PUT') {
+    const community = await getCommunity(parts[2]);
+    if (!community) return sendJson(res, 404, { error: 'Urbanización no encontrada' });
+    if (community.id === NOVATERRA_COMMUNITY_ID || community.id === UNASSIGNED_COMMUNITY_ID) {
+      return sendJson(res, 400, { error: 'Esta urbanización no se puede renombrar ni desactivar' });
+    }
+    const body = await readBody(req);
+    const name = body.name === undefined ? community.name : cleanText(body.name, 80);
+    if (name.length < 2) return sendJson(res, 400, { error: 'Pon el nombre de la urbanización' });
+    if (name.toLowerCase() !== community.name.toLowerCase()) {
+      const all = await db.query('SELECT name FROM communities WHERE id <> $1', [community.id]);
+      if (all.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+        return sendJson(res, 409, { error: `Ya existe una urbanización «${name}»` });
+      }
+    }
+    const active = body.active === undefined ? Number(community.active) : (body.active ? 1 : 0);
+    // Al renombrarla de verdad deja de ser «de ejemplo».
+    const isExample = name === community.name ? Number(community.is_example) : 0;
+    await db.query(
+      'UPDATE communities SET name=$1, active=$2, is_example=$3 WHERE id=$4',
+      [name, active, isExample, community.id]);
+    return sendJson(res, 200, { community: publicCommunity(await getCommunity(community.id)) });
+  }
+
+  // Reintentar ahora los avisos de estado pendientes hacia NovaTerra.
+  if (parts[1] === 'sync' && parts[2] === 'retry' && method === 'POST') {
+    const result = await processSyncOutbox();
+    const left = await db.query('SELECT COUNT(*) AS n FROM sync_outbox');
+    return sendJson(res, 200, {
+      ok: true, configured: syncConfigured,
+      pending: result.pending >= 0 ? result.pending : Number(left[0].n) || 0,
+    });
+  }
+
   if (parts[1] === 'photos' && parts[2] && method === 'GET') {
     const rows = await db.query('SELECT data, mime FROM photos WHERE id = $1', [parts[2]]);
     if (!rows.length) return sendJson(res, 404, { error: 'Foto no encontrada' });
@@ -248,14 +741,19 @@ async function api(req, res, url) {
   if (parts[1] === 'incidents' && !parts[2] && method === 'GET') {
     const q = cleanText(url.searchParams.get('q'), 100).toLowerCase();
     const status = url.searchParams.get('status') || '';
-    let rows = await db.query('SELECT * FROM incidents ORDER BY created_at DESC');
+    const community = url.searchParams.get('community') || '';
+    let rows = await db.query(
+      `SELECT i.*, c.name AS community_name FROM incidents i
+       LEFT JOIN communities c ON c.id = i.community_id
+       ORDER BY i.created_at DESC`);
     const covers = await db.query(
       'SELECT incident_id, id FROM photos ORDER BY created_at ASC');
     const cover = {};
     for (const c of covers) if (!cover[c.incident_id]) cover[c.incident_id] = c.id;
     rows = rows
       .filter((r) => !status || r.status === status)
-      .filter((r) => !q || `${r.title} ${r.description} ${r.location}`.toLowerCase().includes(q))
+      .filter((r) => !community || r.community_id === community)
+      .filter((r) => !q || `${r.title} ${r.description} ${r.location} ${r.community_name || ''} ${r.external_author || ''}`.toLowerCase().includes(q))
       .map((r) => ({ ...r, cover_photo_id: cover[r.id] || null }));
     return sendJson(res, 200, { incidents: rows });
   }
@@ -268,12 +766,27 @@ async function api(req, res, url) {
     if (!location) return sendJson(res, 400, { error: 'Escribe la ubicación' });
     const priority = PRIORITIES.includes(body.priority) ? body.priority : 'media';
     const photo = parsePhoto(body.photoDataUrl);
+    // Urbanización: la interfaz la pide siempre; si la API no la trae
+    // (clientes antiguos), queda en «Sin asignar» y se puede mover.
+    // Ojo: darla de alta aquí en NovaTerra NO la crea en la app de
+    // NovaTerra (decisión de Diego: solo se guarda aquí).
+    let communityId = cleanText(body.community_id, 80);
+    if (communityId) {
+      const community = await getCommunity(communityId);
+      if (!community) return sendJson(res, 400, { error: 'Urbanización no encontrada' });
+      if (Number(community.active) === 0) {
+        return sendJson(res, 400, { error: 'Esa urbanización está desactivada. Elige otra o actívala en Urbanizaciones.' });
+      }
+    } else {
+      await ensureCommunity(UNASSIGNED_COMMUNITY_ID, 'Sin asignar');
+      communityId = UNASSIGNED_COMMUNITY_ID;
+    }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     await db.query(
-      `INSERT INTO incidents (id, title, description, location, priority, status, created_by, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,'pendiente',$6,$7,$8)`,
-      [id, title, cleanText(body.description, 2000), location, priority, user.username, now, now]);
+      `INSERT INTO incidents (id, title, description, location, priority, status, created_by, community_id, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,'pendiente',$6,$7,$8,$9)`,
+      [id, title, cleanText(body.description, 2000), location, priority, user.username, communityId, now, now]);
     if (photo) {
       await db.query(
         'INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
@@ -303,9 +816,25 @@ async function api(req, res, url) {
       const title = cleanText(body.title, 140) || incident.title;
       const location = cleanText(body.location, 200) || incident.location;
       const priority = PRIORITIES.includes(body.priority) ? body.priority : incident.priority;
+      // Mover de urbanización al editar (p. ej. sacar de «Sin asignar»
+      // las anteriores a v1.3). La copia sincronizada de NovaTerra se
+      // queda en NovaTerra: moverla rompería la correspondencia.
+      let communityId = incident.community_id || UNASSIGNED_COMMUNITY_ID;
+      if (body.community_id !== undefined && cleanText(body.community_id, 80) !== communityId) {
+        if (incident.external_id) {
+          return sendJson(res, 400, {
+            error: 'Esta incidencia viene de NovaTerra y se queda en su urbanización.' });
+        }
+        const community = await getCommunity(cleanText(body.community_id, 80));
+        if (!community) return sendJson(res, 400, { error: 'Urbanización no encontrada' });
+        if (Number(community.active) === 0) {
+          return sendJson(res, 400, { error: 'Esa urbanización está desactivada.' });
+        }
+        communityId = community.id;
+      }
       await db.query(
-        'UPDATE incidents SET title=$1, description=$2, location=$3, priority=$4, updated_at=$5 WHERE id=$6',
-        [title, cleanText(body.description, 2000), location, priority, new Date().toISOString(), id]);
+        'UPDATE incidents SET title=$1, description=$2, location=$3, priority=$4, community_id=$5, updated_at=$6 WHERE id=$7',
+        [title, cleanText(body.description, 2000), location, priority, communityId, new Date().toISOString(), id]);
       await addEvent(id, user.username, 'editada', 'Incidencia editada');
       return sendJson(res, 200, { incident: await getIncident(id) });
     }
@@ -316,6 +845,18 @@ async function api(req, res, url) {
       await db.query('DELETE FROM photos WHERE incident_id = $1', [id]);
       await db.query('DELETE FROM events WHERE incident_id = $1', [id]);
       await db.query('DELETE FROM incidents WHERE id = $1', [id]);
+      // Si era la copia de NovaTerra, eliminar aquí NO la elimina allí
+      // (el vecino y el presidente la siguen viendo); la marca evita
+      // que resucite si el vecino la edita después en NovaTerra.
+      if (incident.external_id) {
+        await db.query(
+          `INSERT INTO sync_tombstones (external_id, created_at) VALUES ($1,$2)
+           ON CONFLICT (external_id) DO NOTHING`,
+          [incident.external_id, new Date().toISOString()]).catch(async () => {
+            // SQLite antiguo sin ON CONFLICT DO NOTHING no debería pasar
+            // (Node 22 lo soporta); se ignora si ya existía.
+          });
+      }
       return sendJson(res, 200, { ok: true });
     }
     if (parts[3] === 'status' && method === 'POST') {
@@ -328,6 +869,14 @@ async function api(req, res, url) {
       await db.query('UPDATE incidents SET status=$1, updated_at=$2 WHERE id=$3',
         [status, new Date().toISOString(), id]);
       await addEvent(id, user.username, 'estado', `Estado cambiado a «${status}»`);
+      // Si es la copia de NovaTerra, el estado se refleja allí (vecino
+      // y presidente lo ven). Va por cola: si NovaTerra duerme, se
+      // reintenta solo y a Juanan no se le bloquea nada.
+      if (incident.external_id && incident.status !== status) {
+        await enqueueSync('status', {
+          external_id: incident.external_id, status, actor: user.username });
+        triggerSync();
+      }
       return sendJson(res, 200, { incident: await getIncident(id) });
     }
     if (parts[3] === 'notes' && method === 'POST') {
@@ -418,7 +967,7 @@ function serveStatic(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind, version: APP_VERSION });
+    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind, version: APP_VERSION, sync: syncConfigured });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (err) {
@@ -428,5 +977,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 initDb()
-  .then(() => server.listen(PORT, () => console.log(`Nova Cleaner Incidencias en http://localhost:${PORT} (BD: ${db.kind})`)))
+  .then(() => server.listen(PORT, () => {
+    console.log(`Nova Cleaner Incidencias en http://localhost:${PORT} (BD: ${db.kind}, sincronización NovaTerra: ${syncConfigured ? 'sí' : 'no'})`);
+    triggerSync();
+    setInterval(triggerSync, SYNC_RETRY_MS).unref();
+  }))
   .catch((err) => { console.error('No se pudo iniciar la base de datos:', err); process.exit(1); });

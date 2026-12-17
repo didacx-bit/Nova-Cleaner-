@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="Nova Cleaner">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
-<link rel="stylesheet" href="/styles.css?v=6">
+<link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body data-app-version="__APP_VERSION__">
 
@@ -60,6 +60,10 @@
         <option value="iniciada">Iniciadas</option>
         <option value="finalizada">Finalizadas</option>
       </select>
+      <select id="communityFilter">
+        <option value="">Todas las urbanizaciones</option>
+      </select>
+      <button id="communitiesBtn" class="btn" type="button">Urbanizaciones</button>
       <button id="newBtn" class="btn primary" type="button">+ Nueva incidencia</button>
     </div>
     <div id="counts" class="counts"></div>
@@ -83,6 +87,6 @@
   <p class="lightbox-hint">Doble toque o pellizca para ampliar · Toca fuera o la ✕ para cerrar</p>
 </div>
 
-<script src="/app.js?v=6"></script>
+<script src="/app.js?v=7"></script>
 </body>
 </html>
