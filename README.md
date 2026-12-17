@@ -181,14 +181,16 @@ subida que toque la base de datos, conviene hacer antes una copia en Neon
 (una rama/copia del proyecto desde su panel) y probarla en local. Los
 cambios normales de pantallas, textos o botones no tienen este problema.
 
-## Integración con NovaTerra (v1.3)
+## Integración con NovaTerra (v1.3; peticiones fuera desde v1.3.1)
 
 Nova Cleaner da servicio a varias urbanizaciones y NovaTerra es una
-de ellas. Cuando un vecino registra una incidencia o petición en la
-app de NovaTerra, aparece aquí dentro de la urbanización **NovaTerra**
-(con foto y autor: nombre + vivienda). También llegan su edición,
+de ellas. Cuando un vecino registra una **incidencia** en la app de
+NovaTerra, aparece aquí dentro de la urbanización **NovaTerra** (con
+foto y autor: nombre + vivienda). También llegan su edición,
 eliminación, fotos y notas. El **estado** que Juanan o Diego pongan
-aquí se refleja en NovaTerra (vecino y presidente lo ven).
+aquí se refleja en NovaTerra (vecino y presidente lo ven). Las
+**peticiones** de los vecinos **no llegan aquí** (decisión de Diego,
+2026-12-17): van al presidente y al administrador de la comunidad.
 
 Lo que **no** viaja: las notas y fotos de seguimiento de Nova Cleaner
 son personales de Juanan y no se ven en NovaTerra, y las incidencias
@@ -205,7 +207,8 @@ Mecanismo: API interna entre los dos servicios con un **secreto
 compartido** y cola de reintentos en cada app. Si NovaTerra duerme
 (Render Free) o falla, el aviso de estado se reintenta solo; a Juanan
 no se le bloquea nada. Orden recomendado al publicar: primero Nova
-Cleaner v1.3 con sus variables, después NovaTerra v1.8 con las suyas.
+Cleaner v1.3 con sus variables, después NovaTerra v1.8 con las suyas
+(v1.3.1/v1.8.1 no necesitan variables nuevas).
 
 Variables a poner en Render (las pega Diego en el panel, nunca en el
 código ni en el chat):

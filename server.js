@@ -380,6 +380,11 @@ const PRIORITIES = ['baja', 'media', 'alta'];
  * allí, por la cola sync_outbox con reintentos. Las notas y fotos que
  * Juanan añada aquí NO viajan (son personales de Nova Cleaner), y las
  * incidencias dadas de alta aquí tampoco.
+ * Las PETICIONES de NovaTerra no llegan aquí (decisión de Diego,
+ * 2026-12-17): son para el presidente y el administrador. NovaTerra
+ * ya no las manda; como segunda barrera, aquí se ignora cualquier
+ * aviso de una petición (y si quedara una copia anterior, se retira
+ * como al eliminarla en NovaTerra).
  */
 function syncSecretOk(req) {
   const given = String(req.headers['x-sync-secret'] || '');
@@ -439,6 +444,25 @@ function triggerSync() {
     console.log(`Sincronización con NovaTerra: ${err.message}`));
 }
 
+// Retira la copia de NovaTerra: si aún está pendiente se elimina; si
+// Juanan ya la inició o finalizó, se conserva desvinculada como
+// historial de trabajo. Devuelve 'deleted' o 'kept'.
+async function retireNovaTerraCopy(incident, reason) {
+  if (incident.status === 'pendiente') {
+    await db.query('DELETE FROM photos WHERE incident_id = $1', [incident.id]);
+    await db.query('DELETE FROM events WHERE incident_id = $1', [incident.id]);
+    await db.query('DELETE FROM incidents WHERE id = $1', [incident.id]);
+    return 'deleted';
+  }
+  await db.query(
+    "UPDATE incidents SET external_id = '', updated_at = $1 WHERE id = $2",
+    [new Date().toISOString(), incident.id]);
+  await addEvent(incident.id, 'NovaTerra', 'sistema',
+    `${reason}; se conserva aquí porque ya estaba ` +
+    `${incident.status}. Ya no se sincroniza.`);
+  return 'kept';
+}
+
 // Recibe un aviso de NovaTerra (alta/edición, estado del administrador,
 // eliminación, foto o nota del vecino). Devuelve siempre JSON.
 async function syncFromNovaTerra(req, res) {
@@ -453,6 +477,15 @@ async function syncFromNovaTerra(req, res) {
   await ensureCommunity(NOVATERRA_COMMUNITY_ID, 'NovaTerra');
 
   if (kind === 'upsert') {
+    if (body.type === 'peticion') {
+      // Segunda barrera: las peticiones no van a Nova Cleaner. Si
+      // quedara una copia de antes de la corrección, se retira.
+      const stale = await getIncidentByExternal(externalId);
+      if (!stale) return sendJson(res, 200, { ok: true, skipped: 'peticion' });
+      const result = await retireNovaTerraCopy(stale,
+        'Es una petición de NovaTerra y las peticiones no van a Nova Cleaner');
+      return sendJson(res, 200, { ok: true, skipped: 'peticion', [result]: true });
+    }
     const tomb = await db.query(
       'SELECT external_id FROM sync_tombstones WHERE external_id = $1', [externalId]);
     if (tomb.length) return sendJson(res, 200, { ok: true, skipped: 'eliminada-en-nova-cleaner' });
@@ -463,7 +496,7 @@ async function syncFromNovaTerra(req, res) {
       description: cleanText(body.description, 2000),
       location: cleanText(body.location, 300) || 'NovaTerra',
       priority: PRIORITIES.includes(body.priority) ? body.priority : 'media',
-      external_type: body.type === 'peticion' ? 'peticion' : 'incidencia',
+      external_type: 'incidencia',
       external_author: cleanText(body.author, 200),
     };
     const existing = await getIncidentByExternal(externalId);
@@ -493,23 +526,34 @@ async function syncFromNovaTerra(req, res) {
        NOVATERRA_COMMUNITY_ID, externalId, fields.external_type,
        fields.external_author, createdAt, now]);
     await addEvent(id, 'NovaTerra', 'creada',
-      `${fields.external_type === 'peticion' ? 'Petición' : 'Incidencia'} registrada en NovaTerra` +
+      'Incidencia registrada en NovaTerra' +
       (fields.external_author ? ` por ${fields.external_author}` : ''));
     if (body.photo && body.photo.dataUrl) {
       const photo = parsePhoto(body.photo.dataUrl);
       if (photo) {
+        const extPhotoId = cleanText(body.photo.external_photo_id, 100);
+        const dup = extPhotoId
+          ? await db.query('SELECT id FROM photos WHERE external_id = $1', [extPhotoId])
+          : [];
         await db.query(
           `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7)`,
           [crypto.randomUUID(), id, photo.data, photo.mime,
            fields.external_author || 'NovaTerra', createdAt,
-           cleanText(body.photo.external_photo_id, 100)]);
+           dup.length ? '' : extPhotoId]);
       }
     }
     return sendJson(res, 201, { ok: true, incident_id: id, created: true });
   }
 
   const incident = await getIncidentByExternal(externalId);
+
+  if (incident && incident.external_type === 'peticion' && kind !== 'delete') {
+    // Copia de una petición anterior a la corrección: sus notas,
+    // fotos y estados ya no se sincronizan. El 'delete' sí se atiende
+    // para poder retirarla.
+    return sendJson(res, 200, { ok: true, skipped: 'peticion' });
+  }
 
   if (kind === 'status') {
     // El administrador cambió el estado en NovaTerra: se refleja aquí
@@ -532,27 +576,22 @@ async function syncFromNovaTerra(req, res) {
     // trabajar en algo retirado. Si ya está iniciada o finalizada, la
     // copia se conserva como historial de trabajo, desvinculada.
     if (!incident) return sendJson(res, 200, { ok: true, skipped: 'sin-copia' });
-    if (incident.status === 'pendiente') {
-      await db.query('DELETE FROM photos WHERE incident_id = $1', [incident.id]);
-      await db.query('DELETE FROM events WHERE incident_id = $1', [incident.id]);
-      await db.query('DELETE FROM incidents WHERE id = $1', [incident.id]);
-      return sendJson(res, 200, { ok: true, deleted: true });
-    }
-    await db.query(
-      "UPDATE incidents SET external_id = '', updated_at = $1 WHERE id = $2",
-      [new Date().toISOString(), incident.id]);
-    await addEvent(incident.id, 'NovaTerra', 'sistema',
-      'Eliminada en NovaTerra; se conserva aquí porque ya estaba ' +
-      `${incident.status}. Ya no se sincroniza.`);
-    return sendJson(res, 200, { ok: true, kept: true });
+    const result = await retireNovaTerraCopy(incident,
+      body.reason === 'convertida-en-peticion'
+        ? 'Convertida en petición en NovaTerra (las peticiones no van a Nova Cleaner)'
+        : 'Eliminada en NovaTerra');
+    return sendJson(res, 200, { ok: true, [result]: true });
   }
 
   if (kind === 'photo') {
     if (!incident) return sendJson(res, 404, { error: 'Copia no encontrada' });
     const externalPhotoId = cleanText(body.photo && body.photo.external_photo_id, 100);
     if (!externalPhotoId) return sendJson(res, 400, { error: 'Falta el id de la foto' });
-    const dup = await db.query('SELECT id FROM photos WHERE external_id = $1', [externalPhotoId]);
-    if (dup.length) return sendJson(res, 200, { ok: true, photo_id: dup[0].id, created: false });
+    const dup = await db.query(
+      'SELECT id, incident_id FROM photos WHERE external_id = $1', [externalPhotoId]);
+    if (dup.length && dup[0].incident_id === incident.id) {
+      return sendJson(res, 200, { ok: true, photo_id: dup[0].id, created: false });
+    }
     const photo = parsePhoto(body.photo.dataUrl);
     if (!photo) return sendJson(res, 400, { error: 'Falta la foto' });
     const photoId = crypto.randomUUID();
@@ -560,7 +599,8 @@ async function syncFromNovaTerra(req, res) {
       `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [photoId, incident.id, photo.data, photo.mime,
-       cleanText(body.author, 200) || 'NovaTerra', new Date().toISOString(), externalPhotoId]);
+       cleanText(body.author, 200) || 'NovaTerra', new Date().toISOString(),
+       dup.length ? '' : externalPhotoId]);
     await addEvent(incident.id, 'NovaTerra', 'foto', 'Foto añadida en NovaTerra');
     return sendJson(res, 201, { ok: true, photo_id: photoId, created: true });
   }
@@ -580,10 +620,13 @@ async function syncFromNovaTerra(req, res) {
     const externalNoteId = cleanText(body.external_note_id, 100);
     const message = cleanText(body.message, 1000);
     if (!externalNoteId || !message) return sendJson(res, 400, { error: 'Nota no válida' });
-    const dup = await db.query('SELECT id FROM events WHERE external_id = $1', [externalNoteId]);
-    if (dup.length) return sendJson(res, 200, { ok: true, created: false });
+    const dup = await db.query(
+      'SELECT id, incident_id FROM events WHERE external_id = $1', [externalNoteId]);
+    if (dup.length && dup[0].incident_id === incident.id) {
+      return sendJson(res, 200, { ok: true, created: false });
+    }
     await addEvent(incident.id, cleanText(body.author, 200) || 'NovaTerra',
-      'nota', message, externalNoteId);
+      'nota', message, dup.length ? '' : externalNoteId);
     await db.query('UPDATE incidents SET updated_at=$1 WHERE id=$2',
       [new Date().toISOString(), incident.id]);
     return sendJson(res, 201, { ok: true, created: true });
@@ -872,7 +915,8 @@ async function api(req, res, url) {
       // Si es la copia de NovaTerra, el estado se refleja allí (vecino
       // y presidente lo ven). Va por cola: si NovaTerra duerme, se
       // reintenta solo y a Juanan no se le bloquea nada.
-      if (incident.external_id && incident.status !== status) {
+      if (incident.external_id && incident.external_type !== 'peticion' &&
+          incident.status !== status) {
         await enqueueSync('status', {
           external_id: incident.external_id, status, actor: user.username });
         triggerSync();
