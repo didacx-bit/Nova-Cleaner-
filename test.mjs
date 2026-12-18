@@ -39,7 +39,7 @@ async function call(path, { method = 'GET', token, body } = {}) {
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.1 sin sincronización configurada', health.version === '1.3.1' && health.sync === false, health.version);
+check('/healthz devuelve la versión 1.3.2 sin sincronización configurada', health.version === '1.3.2' && health.sync === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);

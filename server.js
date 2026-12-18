@@ -495,7 +495,7 @@ async function syncFromNovaTerra(req, res) {
       title,
       description: cleanText(body.description, 2000),
       location: cleanText(body.location, 300) || 'NovaTerra',
-      priority: PRIORITIES.includes(body.priority) ? body.priority : 'media',
+      priority: PRIORITIES.includes(body.priority) ? body.priority : '',
       external_type: 'incidencia',
       external_author: cleanText(body.author, 200),
     };
@@ -858,7 +858,7 @@ async function api(req, res, url) {
       const body = await readBody(req);
       const title = cleanText(body.title, 140) || incident.title;
       const location = cleanText(body.location, 200) || incident.location;
-      const priority = PRIORITIES.includes(body.priority) ? body.priority : incident.priority;
+      const priority = body.priority === '' || body.priority === null ? '' : (PRIORITIES.includes(body.priority) ? body.priority : incident.priority);
       // Mover de urbanización al editar (p. ej. sacar de «Sin asignar»
       // las anteriores a v1.3). La copia sincronizada de NovaTerra se
       // queda en NovaTerra: moverla rompería la correspondencia.

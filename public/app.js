@@ -20,6 +20,7 @@ async function api(path, options = {}) {
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const priorityBadge = (i) => i.priority ? `<span class="badge prioridad-${i.priority}">prioridad ${esc(i.priority)}</span>` : '';
 const fmtDate = (iso) => new Intl.DateTimeFormat('es-ES', {
   timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric',
   hour: '2-digit', minute: '2-digit',
@@ -242,7 +243,7 @@ async function loadList() {
       <div>
         <h3>${esc(i.title)}</h3>
         <span class="badge ${i.status}">${esc(i.status)}</span>
-        <span class="badge prioridad-${i.priority}">prioridad ${esc(i.priority)}</span>
+        ${priorityBadge(i)}
         <span class="badge urbanizacion">${esc(communityName(i))}</span>
         ${i.external_source === 'novaterra'
           ? `<span class="badge origen">de NovaTerra${i.external_type === 'peticion' ? ' · petición' : ''}</span>` : ''}
@@ -288,8 +289,9 @@ function incidentForm(i = null) {
       </label>
       <label>Prioridad
         <select name="priority">
+          <option value="" ${i && !i.priority ? 'selected' : ''}>Sin asignar</option>
           ${['baja', 'media', 'alta'].map((p) =>
-            `<option ${i?.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
+            `<option ${(i ? i.priority : 'media') === p ? 'selected' : ''}>${p}</option>`).join('')}
         </select>
       </label>
       <label>Descripción
@@ -353,7 +355,7 @@ async function showDetail(id) {
   openModal(`
     <h2>${esc(i.title)}</h2>
     <span class="badge ${i.status}">${esc(i.status)}</span>
-    <span class="badge prioridad-${i.priority}">prioridad ${esc(i.priority)}</span>
+    ${priorityBadge(i)}
     <span class="badge urbanizacion">${esc(communityName(i))}</span>
     ${i.external_source === 'novaterra'
       ? `<span class="badge origen">de NovaTerra${i.external_type === 'peticion' ? ' · petición' : ''}</span>` : ''}
