@@ -12,7 +12,10 @@ dos personas: **Diego (administrador)** y **Juanan (usuario)**.
   ventana el botón **«Enviar al administrador»** (v1.3.4), que manda la
   ficha por correo a ese e-mail, con copia oculta al remitente
   (v1.3.5), si el envío está configurado (ver «Correo al
-  administrador»); nada se envía solo. Lista con filtro por
+  administrador»); nada se envía solo. En la ventana de la incidencia
+  se indica la **descripción de la resolución** y una foto **anterior**
+  y otra **posterior** a la reparación (v1.3.6), que viajan en esa
+  ficha; como las notas, no viajan a NovaTerra. Lista con filtro por
   urbanización y selector al crear. Las incidencias anteriores a v1.3
   quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita
@@ -230,12 +233,15 @@ Sin las variables, cada app funciona igual sin sincronizar y los
 avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 `/healthz` devuelve `sync: true/false` en ambas apps.
 
-## Correo al administrador (v1.3.4, copia oculta v1.3.5)
+## Correo al administrador (v1.3.4, copia oculta v1.3.5, resolución v1.3.6)
 
 En la ventana de una incidencia, al pasarla a **finalizada** se habilita
 el botón **«Enviar al administrador»**. Al pulsarlo se manda la ficha
-(título, urbanización, ubicación, descripción, prioridad, fechas y
-quién la registró/finalizó, con hasta 3 fotos adjuntas) al e-mail de
+(título, urbanización, ubicación, descripción, prioridad, fechas,
+quién la registró/finalizó y la **descripción de la resolución**, con
+hasta 3 fotos adjuntas: primero la **anterior** y la **posterior** a la
+reparación, con su nombre, si se han subido en la sección «Resolución»
+de la ventana) al e-mail de
 contacto guardado en su urbanización, con **copia oculta (bcc) al
 propio remitente** (`EMAIL_FROM`): el administrador no ve que va
 copia. Si el e-mail del administrador es el propio remitente, no se

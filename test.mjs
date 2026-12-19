@@ -61,7 +61,7 @@ await new Promise((r) => captureServer.listen(3457, r));
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.5 sin sincronización ni correo configurados', health.version === '1.3.5' && health.sync === false && health.email === false, health.version);
+check('/healthz devuelve la versión 1.3.6 sin sincronización ni correo configurados', health.version === '1.3.6' && health.sync === false && health.email === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -208,6 +208,52 @@ const detailSent = await call(`/api/incidents/${id}`, { token: A });
 check('El envío queda en el historial, con la copia oculta',
   detailSent.data.events.some((e) => e.type === 'correo' &&
     e.message.includes('Ficha enviada por correo a contacto@ejemplo.es, con copia oculta al remitente (avisos@ejemplo.es)')));
+check('La descripción registrada viaja en la ficha (no se pierde)',
+  mail.body.textContent.includes('Descripción: Gotea la cisterna, ya localizada'));
+
+/* Resolución y fotos antes/después (v1.3.6) */
+const resolution = await call(`/api/incidents/${id}/resolution`, { method: 'POST', token: J,
+  body: { resolution: 'Se cambió el mecanismo de la cisterna y se comprobó que ya no gotea.' } });
+check('Juanan guarda la descripción de la resolución',
+  resolution.status === 200 &&
+  resolution.data.incident.resolution.includes('Se cambió el mecanismo'));
+const photoAntes = await call(`/api/incidents/${id}/photos`, { method: 'POST', token: J,
+  body: { photoDataUrl, kind: 'antes' } });
+const photoDespues = await call(`/api/incidents/${id}/photos`, { method: 'POST', token: J,
+  body: { photoDataUrl, kind: 'despues' } });
+check('Foto anterior y posterior a la reparación',
+  photoAntes.status === 201 && photoAntes.data.kind === 'antes' &&
+  photoDespues.status === 201 && photoDespues.data.kind === 'despues');
+const photoAntes2 = await call(`/api/incidents/${id}/photos`, { method: 'POST', token: J,
+  body: { photoDataUrl, kind: 'antes' } });
+const detailRepair = await call(`/api/incidents/${id}`, { token: A });
+check('Subir otra foto «antes» sustituye a la anterior (una de cada)',
+  photoAntes2.status === 201 &&
+  detailRepair.data.photos.filter((p) => p.kind === 'antes').length === 1 &&
+  detailRepair.data.photos.filter((p) => p.kind === 'despues').length === 1 &&
+  detailRepair.data.incident.resolution.includes('Se cambió el mecanismo') &&
+  detailRepair.data.events.some((e) => e.type === 'resolucion') &&
+  detailRepair.data.events.some((e) => e.message.includes('Foto anterior a la reparación')) &&
+  detailRepair.data.events.some((e) => e.message.includes('Foto posterior a la reparación')));
+const sentRepair = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+const mailRepair = capturedEmails[capturedEmails.length - 1];
+check('La ficha lleva la descripción de la resolución',
+  sentRepair.status === 200 &&
+  mailRepair.body.textContent.includes(
+    'Descripción de la resolución: Se cambió el mecanismo de la cisterna') &&
+  mailRepair.body.htmlContent.includes('Descripción de la resolución'));
+check('Las fotos antes/después van adjuntas con su nombre y primero',
+  mailRepair.body.attachment.length === 3 &&
+  mailRepair.body.attachment[0].name === 'foto-antes-de-la-reparacion.jpg' &&
+  mailRepair.body.attachment[1].name === 'foto-despues-de-la-reparacion.jpg' &&
+  mailRepair.body.attachment[2].name === 'foto-1.jpg' &&
+  mailRepair.body.textContent.includes('Fotos antes/después')); 
+const clearedResolution = await call(`/api/incidents/${id}/resolution`, { method: 'POST', token: J,
+  body: { resolution: '' } });
+check('La descripción de la resolución se puede borrar',
+  clearedResolution.status === 200 && clearedResolution.data.incident.resolution === '');
+await call(`/api/incidents/${id}/resolution`, { method: 'POST', token: J,
+  body: { resolution: 'Se cambió el mecanismo de la cisterna y se comprobó que ya no gotea.' } });
 
 /* Copia oculta (v1.3.5): sin duplicar si el administrador es el
    remitente, y reintento sin copia si Brevo la rechaza. */

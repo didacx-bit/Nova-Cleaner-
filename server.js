@@ -57,6 +57,11 @@ if ((SYNC_SECRET || NOVATERRA_URL) && !syncConfigured) {
  * EMAIL_FROM (remitente verificado en Brevo). Sin esas variables la
  * app funciona igual: finalizar no se bloquea y el botón avisa de que
  * el envío no está configurado; queda anotado en el historial.
+ * Resolución (v1.3.6, petición de Diego): en la ventana de la
+ * incidencia se indica la descripción de la resolución y una foto
+ * anterior y otra posterior a la reparación; las tres cosas viajan
+ * en la ficha por correo al administrador. Como las notas, NO viajan
+ * a NovaTerra: son de Nova Cleaner.
  * EMAIL_API_URL solo sirve para probar en local con un servidor de
  * captura; en producción no se pone y se usa la API de Brevo. */
 const BREVO_API_KEY = (process.env.BREVO_API_KEY || '').trim();
@@ -123,11 +128,12 @@ async function initDb() {
        community_id TEXT NOT NULL DEFAULT '',
        external_source TEXT NOT NULL DEFAULT '', external_id TEXT NOT NULL DEFAULT '',
        external_type TEXT NOT NULL DEFAULT '', external_author TEXT NOT NULL DEFAULT '',
+       resolution TEXT NOT NULL DEFAULT '',
        created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS photos (
        id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, data ${blob} NOT NULL,
        mime TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at TEXT NOT NULL,
-       external_id TEXT NOT NULL DEFAULT '')`,
+       external_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '')`,
     `CREATE TABLE IF NOT EXISTS events (
        id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, username TEXT NOT NULL,
        type TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -201,6 +207,9 @@ async function migrateColumns(blob) {
       ['external_id', "TEXT NOT NULL DEFAULT ''"],
       ['external_type', "TEXT NOT NULL DEFAULT ''"],
       ['external_author', "TEXT NOT NULL DEFAULT ''"],
+      // Descripción de la resolución (v1.3.6): cómo se resolvió, para
+      // la ficha que se envía al administrador.
+      ['resolution', "TEXT NOT NULL DEFAULT ''"],
       ['created_at', "TEXT NOT NULL DEFAULT ''"],
       ['updated_at', "TEXT NOT NULL DEFAULT ''"],
     ],
@@ -211,6 +220,9 @@ async function migrateColumns(blob) {
       ['uploaded_by', "TEXT NOT NULL DEFAULT ''"],
       ['created_at', "TEXT NOT NULL DEFAULT ''"],
       ['external_id', "TEXT NOT NULL DEFAULT ''"],
+      // '' = foto normal/de seguimiento; 'antes' y 'despues' = foto
+      // anterior y posterior a la reparación (v1.3.6), una de cada.
+      ['kind', "TEXT NOT NULL DEFAULT ''"],
     ],
     events: [
       ['incident_id', "TEXT NOT NULL DEFAULT ''"],
@@ -427,8 +439,10 @@ const fmtDateEmail = (iso) => {
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// Ficha de la incidencia para el correo (texto y HTML con los mismos datos).
-function incidentEmail(incident, finishedBy, finishedAt, photoCount, attachedCount) {
+// Ficha de la incidencia para el correo (texto y HTML con los mismos
+// datos). photoInfo: { total, attached, antes, despues } — si la foto
+// anterior/posterior a la reparación va adjunta (v1.3.6).
+function incidentEmail(incident, finishedBy, finishedAt, photoInfo) {
   const author = incident.external_id && incident.external_author
     ? incident.external_author : incident.created_by;
   const rows = [
@@ -439,14 +453,22 @@ function incidentEmail(incident, finishedBy, finishedAt, photoCount, attachedCou
     ['Descripción', incident.description || '—'],
     ['Registrada', `${fmtDateEmail(incident.created_at)} por ${author}`],
     ['Finalizada', `${fmtDateEmail(finishedAt)} por ${finishedBy}`],
+    ['Descripción de la resolución', incident.resolution || '—'],
   ];
   if (incident.external_source === 'novaterra') {
     rows.push(['Origen', 'Registrada por un vecino en NovaTerra']);
   }
-  if (photoCount > attachedCount) {
-    rows.push(['Fotos', `${attachedCount} adjunta(s) de ${photoCount}; el resto se ve en Nova Cleaner`]);
-  } else if (attachedCount) {
-    rows.push(['Fotos', `${attachedCount} adjunta(s)`]);
+  if (photoInfo.antes || photoInfo.despues) {
+    const cuales = [
+      photoInfo.antes ? 'anterior a la reparación (foto-antes-de-la-reparacion)' : '',
+      photoInfo.despues ? 'posterior a la reparación (foto-despues-de-la-reparacion)' : '',
+    ].filter(Boolean).join(' y ');
+    rows.push(['Fotos antes/después', `Adjunta(s): ${cuales}`]);
+  }
+  if (photoInfo.total > photoInfo.attached) {
+    rows.push(['Fotos', `${photoInfo.attached} adjunta(s) de ${photoInfo.total}; el resto se ve en Nova Cleaner`]);
+  } else if (photoInfo.attached) {
+    rows.push(['Fotos', `${photoInfo.attached} adjunta(s)`]);
   }
   const subject = `[Nova Cleaner] Incidencia finalizada: ${incident.title}` +
     (incident.community_name ? ` (${incident.community_name})` : '');
@@ -480,24 +502,37 @@ async function sendIncidentEmail(incident, finishedBy, finishedAt) {
   if (!emailConfigured) return { status: 'not-configured', to };
   try {
     // Fotos adjuntas: hasta 3 y 4 MB en total (cada una ya viene
-    // comprimida del móvil, máx. 1,5 MB); el resto se avisa en la ficha.
+    // comprimida del móvil, máx. 1,5 MB); el resto se avisa en la
+    // ficha. La anterior y la posterior a la reparación (v1.3.6) van
+    // primero y con su nombre, para que siempre quepan y se sepa
+    // cuál es cuál; después, las demás por orden de subida.
     const photos = await db.query(
-      `SELECT data, mime FROM photos WHERE incident_id = $1
+      `SELECT data, mime, kind FROM photos WHERE incident_id = $1
        ORDER BY created_at ASC`, [incident.id]);
+    const ordered = [
+      ...photos.filter((p) => p.kind === 'antes'),
+      ...photos.filter((p) => p.kind === 'despues'),
+      ...photos.filter((p) => p.kind !== 'antes' && p.kind !== 'despues'),
+    ];
     const attachments = [];
+    const attachedKinds = { antes: false, despues: false };
     let total = 0;
-    for (const p of photos) {
+    let plainCount = 0;
+    for (const p of ordered) {
       const data = Buffer.isBuffer(p.data) ? p.data : Buffer.from(p.data);
       if (attachments.length >= 3 || total + data.length > 4 * 1024 * 1024) break;
       total += data.length;
       const ext = p.mime === 'image/png' ? 'png' : p.mime === 'image/webp' ? 'webp' : 'jpg';
-      attachments.push({
-        name: `foto-${attachments.length + 1}.${ext}`,
-        content: data.toString('base64'),
-      });
+      const name = p.kind === 'antes' ? `foto-antes-de-la-reparacion.${ext}`
+        : p.kind === 'despues' ? `foto-despues-de-la-reparacion.${ext}`
+        : `foto-${++plainCount}.${ext}`;
+      if (p.kind === 'antes' || p.kind === 'despues') attachedKinds[p.kind] = true;
+      attachments.push({ name, content: data.toString('base64') });
     }
-    const mail = incidentEmail(incident, finishedBy, finishedAt,
-      photos.length, attachments.length);
+    const mail = incidentEmail(incident, finishedBy, finishedAt, {
+      total: photos.length, attached: attachments.length,
+      antes: attachedKinds.antes, despues: attachedKinds.despues,
+    });
     const copyTo = EMAIL_FROM;
     const sameAsSender = to.toLowerCase() === copyTo.toLowerCase();
     const payload = {
@@ -1024,7 +1059,7 @@ async function api(req, res, url) {
 
     if (!parts[3] && method === 'GET') {
       const photos = await db.query(
-        'SELECT id, mime, uploaded_by, created_at FROM photos WHERE incident_id = $1 ORDER BY created_at ASC', [id]);
+        'SELECT id, mime, uploaded_by, created_at, kind FROM photos WHERE incident_id = $1 ORDER BY created_at ASC', [id]);
       const events = await db.query(
         'SELECT username, type, message, created_at FROM events WHERE incident_id = $1 ORDER BY created_at ASC', [id]);
       return sendJson(res, 200, { incident, photos, events });
@@ -1156,16 +1191,43 @@ async function api(req, res, url) {
       await db.query('UPDATE incidents SET updated_at=$1 WHERE id=$2', [new Date().toISOString(), id]);
       return sendJson(res, 201, { ok: true });
     }
+    if (parts[3] === 'resolution' && method === 'POST') {
+      // Descripción de la resolución (v1.3.6): la escribe quien la
+      // repara (Juanan o el administrador), también en copias de
+      // NovaTerra, y viaja en la ficha por correo al administrador.
+      // No viaja a NovaTerra, como las notas.
+      const body = await readBody(req);
+      const resolution = cleanText(body.resolution, 2000);
+      await db.query('UPDATE incidents SET resolution=$1, updated_at=$2 WHERE id=$3',
+        [resolution, new Date().toISOString(), id]);
+      await addEvent(id, user.username, 'resolucion', resolution
+        ? 'Descripción de la resolución guardada'
+        : 'Descripción de la resolución borrada');
+      return sendJson(res, 200, { incident: await getIncident(id) });
+    }
     if (parts[3] === 'photos' && method === 'POST') {
       const body = await readBody(req);
       const photo = parsePhoto(body.photoDataUrl);
       if (!photo) return sendJson(res, 400, { error: 'Falta la foto' });
+      // kind: '' seguimiento; 'antes'/'despues' foto anterior y
+      // posterior a la reparación (v1.3.6), una de cada: subir otra
+      // del mismo tipo sustituye a la anterior de ese hueco.
+      const kind = ['antes', 'despues'].includes(body.kind) ? body.kind : '';
+      if (kind) {
+        await db.query(
+          `DELETE FROM photos WHERE incident_id = $1 AND kind = $2
+             AND (external_id = '' OR external_id IS NULL)`, [id, kind]);
+      }
       const photoId = crypto.randomUUID();
       await db.query(
-        'INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
-        [photoId, id, photo.data, photo.mime, user.username, new Date().toISOString()]);
-      await addEvent(id, user.username, 'foto', 'Foto de seguimiento añadida');
-      return sendJson(res, 201, { photo_id: photoId });
+        'INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, kind) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [photoId, id, photo.data, photo.mime, user.username, new Date().toISOString(), kind]);
+      await addEvent(id, user.username, 'foto', kind === 'antes'
+        ? 'Foto anterior a la reparación añadida'
+        : kind === 'despues'
+          ? 'Foto posterior a la reparación añadida'
+          : 'Foto de seguimiento añadida');
+      return sendJson(res, 201, { photo_id: photoId, kind });
     }
   }
 

@@ -364,6 +364,25 @@ async function showDetail(id, notice = null) {
     : !adminEmail
       ? 'Esta urbanización no tiene e-mail de administrador guardado (Urbanizaciones → Editar).'
       : `Manda la ficha a ${adminEmail}, con copia oculta al remitente.`;
+  /* Resolución (v1.3.6): descripción de cómo se resolvió y foto
+     anterior y posterior a la reparación; viajan en la ficha por
+     correo al administrador, no a NovaTerra. */
+  const photoAntes = photos.find((p) => p.kind === 'antes');
+  const photoDespues = photos.find((p) => p.kind === 'despues');
+  const followPhotos = photos.filter((p) => p.kind !== 'antes' && p.kind !== 'despues');
+  const repairSlot = (kind, label, photo) => `
+    <figure>
+      ${photo
+        ? `<img class="zoomable" src="/api/photos/${photo.id}" alt="${label}" title="Pincha para ampliar">
+           ${(isAdmin || photo.uploaded_by === me.username)
+             ? `<button class="del" data-del-photo="${photo.id}" type="button" title="Eliminar foto">✕</button>` : ''}`
+        : '<div class="photo-empty">Sin foto todavía</div>'}
+      <figcaption><strong>${label}</strong>${photo
+        ? `<br>${esc(photo.uploaded_by)} · ${fmtDate(photo.created_at)}` : ''}</figcaption>
+      <label>${photo ? 'Cambiar foto' : 'Añadir foto'}
+        <input class="repair-photo" data-kind="${kind}" type="file" accept="image/*">
+      </label>
+    </figure>`;
   openModal(`
     <h2>${esc(i.title)}</h2>
     <span class="badge ${i.status}">${esc(i.status)}</span>
@@ -378,7 +397,9 @@ async function showDetail(id, notice = null) {
     ${i.external_id
       ? '<p class="meta">Registrada en NovaTerra: el estado que pongas aquí se refleja allí. Tus notas y fotos de seguimiento son solo de Nova Cleaner.</p>'
       : ''}
-    ${i.description ? `<p>${esc(i.description)}</p>` : ''}
+    ${i.description
+      ? `<p><strong>Descripción:</strong> ${esc(i.description)}</p>`
+      : '<p class="meta">Sin descripción registrada.</p>'}
 
     ${notice ? `<p class="notice ${notice.kind === 'warn' ? 'warn' : ''}">${esc(notice.text)}</p>` : ''}
     <h3>Cambiar estado</h3>
@@ -393,9 +414,24 @@ async function showDetail(id, notice = null) {
     </div>
     <p class="meta">${esc(sendEmailHint)}</p>
 
+    <h3>Resolución</h3>
+    <p class="meta">Cómo se resolvió, con la foto anterior y la posterior a
+    la reparación. Se incluye en la ficha que se envía al administrador.</p>
+    <form id="resolutionForm">
+      <label>Descripción de la resolución
+        <textarea id="resolutionText" maxlength="2000"
+          placeholder="Ej.: Se cambió la cisterna y se comprobó que ya no gotea…">${esc(i.resolution || '')}</textarea>
+      </label>
+      <div class="actions"><button class="btn primary" type="submit">Guardar resolución</button></div>
+    </form>
+    <div class="photos repair-photos">
+      ${repairSlot('antes', 'Antes de la reparación', photoAntes)}
+      ${repairSlot('despues', 'Después de la reparación', photoDespues)}
+    </div>
+
     <h3>Fotos</h3>
     <div class="photos">
-      ${photos.map((p) => `
+      ${followPhotos.map((p) => `
         <figure>
           <img class="zoomable" src="/api/photos/${p.id}" alt="Foto de seguimiento" title="Pincha para ampliar">
           ${(isAdmin || p.uploaded_by === me.username)
@@ -477,6 +513,28 @@ async function showDetail(id, notice = null) {
       showDetail(id);
     } catch (err) { alertErr(err); }
   };
+  $('#resolutionForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/incidents/${id}/resolution`, {
+        method: 'POST', body: { resolution: $('#resolutionText').value } });
+      showDetail(id, { kind: 'ok', text: '✅ Descripción de la resolución guardada.' });
+    } catch (err) { alertErr(err); }
+  };
+  document.querySelectorAll('.repair-photo').forEach((input) => {
+    input.onchange = async () => {
+      if (!input.files[0]) return;
+      try {
+        const photoDataUrl = await compressPhoto(input.files[0]);
+        await api(`/api/incidents/${id}/photos`, {
+          method: 'POST', body: { photoDataUrl, kind: input.dataset.kind } });
+        await loadList();
+        showDetail(id, { kind: 'ok', text: input.dataset.kind === 'antes'
+          ? '✅ Foto anterior a la reparación guardada.'
+          : '✅ Foto posterior a la reparación guardada.' });
+      } catch (err) { alertErr(err); }
+    };
+  });
   $('#noteForm').onsubmit = async (e) => {
     e.preventDefault();
     try {
