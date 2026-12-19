@@ -49,7 +49,9 @@ if ((SYNC_SECRET || NOVATERRA_URL) && !syncConfigured) {
 /* Correo al administrador (v1.3.4): en la ventana de la incidencia,
  * al finalizarla se habilita el botón «Enviar al administrador», que
  * manda su ficha por correo al administrador de la urbanización
- * (communities.admin_email, v1.3.3), si lo tiene. Nada se envía solo.
+ * (communities.admin_email, v1.3.3), si lo tiene, con copia oculta
+ * (bcc, v1.3.5) al propio remitente EMAIL_FROM: el administrador no
+ * ve que va copia. Nada se envía solo.
  * El envío va por la API de Brevo (plan gratuito, sin dependencias:
  * fetch de Node) y SOLO si Diego ha pegado en Render BREVO_API_KEY y
  * EMAIL_FROM (remitente verificado en Brevo). Sin esas variables la
@@ -461,9 +463,15 @@ function incidentEmail(incident, finishedBy, finishedAt, photoCount, attachedCou
 }
 
 /* Manda la ficha al administrador de la urbanización cuando se pulsa
- * el botón. Nunca lanza. Devuelve el resultado para enseñarlo en la
- * interfaz y anotarlo en el historial:
- *  sent / no-recipient / not-configured / failed. */
+ * el botón, con copia oculta (bcc) al propio remitente EMAIL_FROM
+ * (decisión de Diego, 2026-12-19): el administrador no ve la copia.
+ * Si el administrador es el propio remitente no se duplica. Nunca
+ * lanza. Devuelve el resultado para enseñarlo en la interfaz y
+ * anotarlo en el historial:
+ *  sent (+ copy: sent/failed/same) / no-recipient / not-configured /
+ *  failed. Si Brevo rechazara el correo con la copia oculta, se
+ * reintenta una vez sin ella: el envío principal no se pierde por la
+ * copia, y el resultado dice que la copia falló. */
 async function sendIncidentEmail(incident, finishedBy, finishedAt) {
   const community = incident.community_id
     ? await getCommunity(incident.community_id) : null;
@@ -490,6 +498,8 @@ async function sendIncidentEmail(incident, finishedBy, finishedAt) {
     }
     const mail = incidentEmail(incident, finishedBy, finishedAt,
       photos.length, attachments.length);
+    const copyTo = EMAIL_FROM;
+    const sameAsSender = to.toLowerCase() === copyTo.toLowerCase();
     const payload = {
       sender: { name: EMAIL_FROM_NAME, email: EMAIL_FROM },
       to: [{ email: to }],
@@ -497,19 +507,31 @@ async function sendIncidentEmail(incident, finishedBy, finishedAt) {
       textContent: mail.text,
       htmlContent: mail.html,
     };
+    if (!sameAsSender) payload.bcc = [{ email: copyTo }];
     if (attachments.length) payload.attachment = attachments;
-    const res = await fetch(EMAIL_API_URL, {
+    const postEmail = (body) => fetch(EMAIL_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'api-key': BREVO_API_KEY,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
     });
+    let res = await postEmail(payload);
+    if (!res.ok && payload.bcc) {
+      // La copia oculta no debe tumbar el envío principal: reintento
+      // una vez sin bcc y se avisa de que la copia falló.
+      console.log(`Correo con copia oculta rechazado (HTTP ${res.status}); ` +
+        'reintentando sin copia.');
+      const { bcc, ...withoutCopy } = payload;
+      res = await postEmail(withoutCopy);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { status: 'sent', to, copy: 'failed', copyTo };
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { status: 'sent', to };
+    return { status: 'sent', to, copy: sameAsSender ? 'same' : 'sent', copyTo };
   } catch (err) {
     console.log(`Correo de ficha no enviado: ${String(err.message || err).slice(0, 120)}`);
     return { status: 'failed', to };
@@ -1109,8 +1131,15 @@ async function api(req, res, url) {
       const finishedBy = finished.length ? finished[0].username : user.username;
       const finishedAt = finished.length ? finished[0].created_at : incident.updated_at;
       const email = await sendIncidentEmail(incident, finishedBy, finishedAt);
+      const sentMessage = email.copy === 'sent'
+        ? `Ficha enviada por correo a ${email.to}, con copia oculta al remitente (${email.copyTo})`
+        : email.copy === 'failed'
+          ? `Ficha enviada por correo a ${email.to}; la copia oculta al remitente (${email.copyTo}) falló`
+          : email.copy === 'same'
+            ? `Ficha enviada por correo a ${email.to} (es el propio remitente, sin copia duplicada)`
+            : `Ficha enviada por correo a ${email.to}`;
       const messages = {
-        sent: `Ficha enviada por correo a ${email.to}`,
+        sent: sentMessage,
         'not-configured': `Sin correo: el envío no está configurado en el servidor (destino ${email.to})`,
         failed: `No se pudo enviar la ficha por correo a ${email.to}`,
       };

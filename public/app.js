@@ -354,7 +354,8 @@ async function showDetail(id, notice = null) {
   const canEdit = isAdmin || i.created_by === me.username;
   /* Botón «Enviar al administrador» (v1.3.4): se habilita al finalizar
      la incidencia y manda su ficha por correo al e-mail guardado en su
-     urbanización. Sin e-mail queda deshabilitado con el motivo. */
+     urbanización, con copia oculta al remitente (v1.3.5). Sin e-mail
+     queda deshabilitado con el motivo. */
   const community = communities.find((c) => c.id === i.community_id) || {};
   const adminEmail = (community.admin_email || '').trim();
   const canSendEmail = i.status === 'finalizada' && !!adminEmail;
@@ -362,7 +363,7 @@ async function showDetail(id, notice = null) {
     ? 'Se habilita al finalizar la incidencia.'
     : !adminEmail
       ? 'Esta urbanización no tiene e-mail de administrador guardado (Urbanizaciones → Editar).'
-      : `Manda la ficha a ${adminEmail}.`;
+      : `Manda la ficha a ${adminEmail}, con copia oculta al remitente.`;
   openModal(`
     <h2>${esc(i.title)}</h2>
     <span class="badge ${i.status}">${esc(i.status)}</span>
@@ -441,8 +442,15 @@ async function showDetail(id, notice = null) {
       sendEmailBtn.textContent = '✉️ Enviando…';
       try {
         const { email } = await api(`/api/incidents/${id}/send-email`, { method: 'POST' });
+        const sentNotice = email.copy === 'sent'
+          ? { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}, con copia oculta al remitente (${email.copyTo}).` }
+          : email.copy === 'failed'
+            ? { kind: 'warn', text: `✅ Ficha enviada por correo a ${email.to}, pero la copia oculta al remitente (${email.copyTo}) falló.` }
+            : email.copy === 'same'
+              ? { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to} (es el propio remitente, sin copia duplicada).` }
+              : { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}.` };
         const notices = {
-          sent: { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}.` },
+          sent: sentNotice,
           'not-configured': { kind: 'warn', text: '⚠️ No se ha enviado: el envío de correo aún no está configurado en el servidor.' },
           failed: { kind: 'warn', text: `⚠️ No se pudo enviar la ficha a ${email.to}. Inténtalo de nuevo en un rato.` },
         };
@@ -499,7 +507,8 @@ async function showCommunities() {
     Puedes crear urbanizaciones nuevas; las de ejemplo se pueden renombrar
     o desactivar cuando quieras. En cada una puedes guardar el e-mail de
     contacto de su administrador: a esa dirección se manda la ficha de
-    una incidencia finalizada con el botón «Enviar al administrador».</p>
+    una incidencia finalizada con el botón «Enviar al administrador»,
+    con copia oculta al remitente.</p>
     <div class="community-list">
       ${communities.map((c) => `
         <div class="community-row">

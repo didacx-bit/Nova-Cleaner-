@@ -10,8 +10,9 @@ dos personas: **Diego (administrador)** y **Juanan (usuario)**.
   guardar el e-mail de contacto de su administrador (opcional, v1.3.3;
   también NovaTerra). Al finalizar una incidencia se habilita en su
   ventana el botón **«Enviar al administrador»** (v1.3.4), que manda la
-  ficha por correo a ese e-mail si el envío está configurado (ver
-  «Correo al administrador»); nada se envía solo. Lista con filtro por
+  ficha por correo a ese e-mail, con copia oculta al remitente
+  (v1.3.5), si el envío está configurado (ver «Correo al
+  administrador»); nada se envía solo. Lista con filtro por
   urbanización y selector al crear. Las incidencias anteriores a v1.3
   quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita
@@ -229,16 +230,21 @@ Sin las variables, cada app funciona igual sin sincronizar y los
 avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 `/healthz` devuelve `sync: true/false` en ambas apps.
 
-## Correo al administrador (v1.3.4)
+## Correo al administrador (v1.3.4, copia oculta v1.3.5)
 
 En la ventana de una incidencia, al pasarla a **finalizada** se habilita
 el botón **«Enviar al administrador»**. Al pulsarlo se manda la ficha
 (título, urbanización, ubicación, descripción, prioridad, fechas y
 quién la registró/finalizó, con hasta 3 fotos adjuntas) al e-mail de
-contacto guardado en su urbanización. El resultado se enseña en la
-ventana y queda en el historial. Si la urbanización no tiene e-mail, el
-botón queda deshabilitado con el motivo. Nada se envía automáticamente
-al finalizar.
+contacto guardado en su urbanización, con **copia oculta (bcc) al
+propio remitente** (`EMAIL_FROM`): el administrador no ve que va
+copia. Si el e-mail del administrador es el propio remitente, no se
+duplica. Si Brevo rechazara el correo con la copia, se reintenta una
+vez sin ella y la ventana avisa de que la copia falló, sin perder el
+envío principal. El resultado se enseña en la ventana y queda en el
+historial. Si la urbanización no tiene e-mail, el botón queda
+deshabilitado con el motivo. Nada se envía automáticamente al
+finalizar.
 
 El envío va por la API de **Brevo** (plan gratuito: 300 correos/día, de
 sobra para este volumen; sin dependencias nuevas). Para activarlo, Diego

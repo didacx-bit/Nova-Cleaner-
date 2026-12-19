@@ -38,20 +38,21 @@ async function call(path, { method = 'GET', token, body } = {}) {
 }
 
 /* Servidor de captura del correo (v1.3.4): hace de Brevo en local,
-   sin mandar ningún correo real. captureMode decide si acepta o falla. */
+   sin mandar ningún correo real. captureMode decide si acepta o falla:
+   'ok' acepta, 'fail' rechaza todo y 'fail-bcc' rechaza solo si el
+   correo lleva copia oculta (para probar el reintento sin copia). */
 const capturedEmails = [];
 let captureMode = 'ok';
 const captureServer = createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
-    capturedEmails.push({
-      headers: req.headers,
-      body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
-    });
-    res.writeHead(captureMode === 'ok' ? 201 : 500,
-      { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(captureMode === 'ok'
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    capturedEmails.push({ headers: req.headers, body });
+    const ok = captureMode === 'ok' ||
+      (captureMode === 'fail-bcc' && !body.bcc);
+    res.writeHead(ok ? 201 : 500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(ok
       ? { messageId: 'capturado-en-local' } : { message: 'fallo simulado' }));
   });
 });
@@ -60,7 +61,7 @@ await new Promise((r) => captureServer.listen(3457, r));
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.4 sin sincronización ni correo configurados', health.version === '1.3.4' && health.sync === false && health.email === false, health.version);
+check('/healthz devuelve la versión 1.3.5 sin sincronización ni correo configurados', health.version === '1.3.5' && health.sync === false && health.email === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -187,6 +188,11 @@ check('El correo lleva remitente, destino y clave por cabecera',
   mail.body.sender.email === 'avisos@ejemplo.es' &&
   mail.body.to[0].email === 'contacto@ejemplo.es' &&
   mail.headers['api-key'] === 'clave-de-prueba-local');
+check('Copia oculta (bcc) al propio remitente, sin cc visible',
+  Array.isArray(mail.body.bcc) && mail.body.bcc.length === 1 &&
+  mail.body.bcc[0].email === 'avisos@ejemplo.es' && !mail.body.cc &&
+  sent.data.email.copy === 'sent' &&
+  sent.data.email.copyTo === 'avisos@ejemplo.es');
 check('La ficha lleva título, urbanización, ubicación, prioridad y finalización',
   mail.body.subject.includes('Fuga de agua') &&
   mail.body.textContent.includes('Residencial Las Palmeras') &&
@@ -199,9 +205,40 @@ check('La foto va adjunta',
   mail.body.attachment[0].name === 'foto-1.jpg' &&
   Buffer.from(mail.body.attachment[0].content, 'base64').length === logo.length);
 const detailSent = await call(`/api/incidents/${id}`, { token: A });
-check('El envío queda en el historial',
+check('El envío queda en el historial, con la copia oculta',
   detailSent.data.events.some((e) => e.type === 'correo' &&
-    e.message.includes('Ficha enviada por correo a contacto@ejemplo.es')));
+    e.message.includes('Ficha enviada por correo a contacto@ejemplo.es, con copia oculta al remitente (avisos@ejemplo.es)')));
+
+/* Copia oculta (v1.3.5): sin duplicar si el administrador es el
+   remitente, y reintento sin copia si Brevo la rechaza. */
+await call(`/api/communities/${newCommunity.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: 'AVISOS@ejemplo.es' } });
+const sentSame = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+const mailSame = capturedEmails[capturedEmails.length - 1];
+check('Si el administrador es el remitente, no se duplica la copia',
+  sentSame.status === 200 && sentSame.data.email.copy === 'same' &&
+  mailSame.body.to[0].email === 'AVISOS@ejemplo.es' && !mailSame.body.bcc);
+const detailSame = await call(`/api/incidents/${id}`, { token: A });
+check('El historial dice que no hubo copia duplicada',
+  detailSame.data.events.some((e) => e.type === 'correo' &&
+    e.message.includes('es el propio remitente, sin copia duplicada')));
+await call(`/api/communities/${newCommunity.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: 'contacto@ejemplo.es' } });
+captureMode = 'fail-bcc';
+const capturedBeforeBcc = capturedEmails.length;
+const sentCopyFailed = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+check('Si la copia oculta falla, el envío principal sale igual',
+  sentCopyFailed.status === 200 &&
+  sentCopyFailed.data.email.status === 'sent' &&
+  sentCopyFailed.data.email.copy === 'failed' &&
+  capturedEmails.length === capturedBeforeBcc + 2 &&
+  !!capturedEmails[capturedBeforeBcc].body.bcc &&
+  !capturedEmails[capturedBeforeBcc + 1].body.bcc &&
+  capturedEmails[capturedBeforeBcc + 1].body.to[0].email === 'contacto@ejemplo.es');
+const detailCopyFailed = await call(`/api/incidents/${id}`, { token: A });
+check('El historial distingue envío hecho y copia fallida',
+  detailCopyFailed.data.events.some((e) => e.type === 'correo' &&
+    e.message.includes('la copia oculta al remitente (avisos@ejemplo.es) falló')));
 captureMode = 'fail';
 const sendFailed = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
 const stillFinished = await call(`/api/incidents/${id}`, { token: A });
