@@ -107,6 +107,7 @@ async function initDb() {
     `CREATE TABLE IF NOT EXISTS communities (
        id TEXT PRIMARY KEY, name TEXT NOT NULL,
        active INTEGER NOT NULL DEFAULT 1, is_example INTEGER NOT NULL DEFAULT 0,
+       admin_email TEXT NOT NULL DEFAULT '',
        created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '')`,
     // Cola de avisos de estado hacia NovaTerra: si la otra app duerme
     // (Render Free) o falla, el aviso se reintenta sin bloquear a Juanan.
@@ -194,6 +195,8 @@ async function migrateColumns(blob) {
       ['name', "TEXT NOT NULL DEFAULT ''"],
       ['active', 'INTEGER NOT NULL DEFAULT 1'],
       ['is_example', 'INTEGER NOT NULL DEFAULT 0'],
+      // E-mail de contacto del administrador de la urbanización (v1.3.3).
+      ['admin_email', "TEXT NOT NULL DEFAULT ''"],
       ['created_by', "TEXT NOT NULL DEFAULT ''"],
       ['created_at', "TEXT NOT NULL DEFAULT ''"],
     ],
@@ -266,6 +269,7 @@ function publicCommunity(row) {
     id: row.id, name: row.name, active: Number(row.active) !== 0,
     is_example: Number(row.is_example) === 1,
     locked: row.id === NOVATERRA_COMMUNITY_ID || row.id === UNASSIGNED_COMMUNITY_ID,
+    admin_email: row.admin_email || '',
     incident_count: Number(row.incident_count || 0),
     created_by: row.created_by || '', created_at: row.created_at,
   };
@@ -339,6 +343,16 @@ async function currentUser(req) {
 }
 function cleanText(value, max) {
   return String(value == null ? '' : value).trim().slice(0, max);
+}
+/* E-mail de contacto del administrador de una urbanización (v1.3.3):
+ * opcional; vacío vale. Si se pone algo, que tenga forma de e-mail. */
+function parseAdminEmail(value) {
+  const email = cleanText(value, 120);
+  if (!email) return { email: '' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return { error: 'Ese e-mail no parece válido. Revísalo o déjalo vacío.' };
+  }
+  return { email };
 }
 function parsePhoto(dataUrl) {
   if (!dataUrl) return null;
@@ -704,7 +718,7 @@ async function api(req, res, url) {
     const rows = await db.query(
       `SELECT c.*, COUNT(i.id) AS incident_count FROM communities c
        LEFT JOIN incidents i ON i.community_id = c.id
-       GROUP BY c.id, c.name, c.active, c.is_example, c.created_by, c.created_at`);
+       GROUP BY c.id, c.name, c.active, c.is_example, c.admin_email, c.created_by, c.created_at`);
     const order = (c) => c.id === NOVATERRA_COMMUNITY_ID ? 0
       : c.id === UNASSIGNED_COMMUNITY_ID ? 2 : 1;
     const communities = rows.map(publicCommunity)
@@ -715,6 +729,8 @@ async function api(req, res, url) {
     const body = await readBody(req);
     const name = cleanText(body.name, 80);
     if (name.length < 2) return sendJson(res, 400, { error: 'Pon el nombre de la urbanización' });
+    const parsedEmail = parseAdminEmail(body.admin_email);
+    if (parsedEmail.error) return sendJson(res, 400, { error: parsedEmail.error });
     const all = await db.query('SELECT name FROM communities');
     if (all.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
       return sendJson(res, 409, { error: `Ya existe una urbanización «${name}»` });
@@ -724,18 +740,28 @@ async function api(req, res, url) {
     let id = slug;
     if (await getCommunity(id)) id = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
     await db.query(
-      `INSERT INTO communities (id, name, active, is_example, created_by, created_at)
-       VALUES ($1,$2,1,0,$3,$4)`,
-      [id, name, user.username, new Date().toISOString()]);
+      `INSERT INTO communities (id, name, active, is_example, admin_email, created_by, created_at)
+       VALUES ($1,$2,1,0,$3,$4,$5)`,
+      [id, name, parsedEmail.email, user.username, new Date().toISOString()]);
     return sendJson(res, 201, { community: publicCommunity(await getCommunity(id)) });
   }
   if (parts[1] === 'communities' && parts[2] && method === 'PUT') {
     const community = await getCommunity(parts[2]);
     if (!community) return sendJson(res, 404, { error: 'Urbanización no encontrada' });
-    if (community.id === NOVATERRA_COMMUNITY_ID || community.id === UNASSIGNED_COMMUNITY_ID) {
+    const body = await readBody(req);
+    const locked = community.id === NOVATERRA_COMMUNITY_ID ||
+      community.id === UNASSIGNED_COMMUNITY_ID;
+    // Las bloqueadas no se renombran ni se desactivan, pero sí se les
+    // puede poner o cambiar el e-mail de contacto (v1.3.3).
+    if (locked && ((body.name !== undefined &&
+        cleanText(body.name, 80) !== community.name) ||
+        (body.active !== undefined &&
+        (body.active ? 1 : 0) !== Number(community.active)))) {
       return sendJson(res, 400, { error: 'Esta urbanización no se puede renombrar ni desactivar' });
     }
-    const body = await readBody(req);
+    const parsedEmail = body.admin_email === undefined
+      ? { email: community.admin_email || '' } : parseAdminEmail(body.admin_email);
+    if (parsedEmail.error) return sendJson(res, 400, { error: parsedEmail.error });
     const name = body.name === undefined ? community.name : cleanText(body.name, 80);
     if (name.length < 2) return sendJson(res, 400, { error: 'Pon el nombre de la urbanización' });
     if (name.toLowerCase() !== community.name.toLowerCase()) {
@@ -748,8 +774,8 @@ async function api(req, res, url) {
     // Al renombrarla de verdad deja de ser «de ejemplo».
     const isExample = name === community.name ? Number(community.is_example) : 0;
     await db.query(
-      'UPDATE communities SET name=$1, active=$2, is_example=$3 WHERE id=$4',
-      [name, active, isExample, community.id]);
+      'UPDATE communities SET name=$1, active=$2, is_example=$3, admin_email=$4 WHERE id=$5',
+      [name, active, isExample, parsedEmail.email, community.id]);
     return sendJson(res, 200, { community: publicCommunity(await getCommunity(community.id)) });
   }
 

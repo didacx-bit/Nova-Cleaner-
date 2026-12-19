@@ -6,7 +6,9 @@ dos personas: **Diego (administrador)** y **Juanan (usuario)**.
 - Login con usuario y contraseña y roles administrador/usuario.
 - **Urbanizaciones** (v1.3): cada incidencia pertenece a una (NovaTerra y
   dos de ejemplo al principio; Juanan y el administrador pueden crear
-  nuevas, renombrar y desactivar las de ejemplo). Lista con filtro por
+  nuevas, renombrar y desactivar las de ejemplo). Cada urbanización puede
+  guardar el e-mail de contacto de su administrador (opcional, v1.3.3;
+  también NovaTerra). Lista con filtro por
   urbanización y selector al crear. Las incidencias anteriores a v1.3
   quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita

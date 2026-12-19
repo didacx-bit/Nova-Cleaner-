@@ -137,3 +137,4 @@ img.zoomable{cursor:zoom-in}
 .community-row>div{min-width:0}
 .community-actions{display:flex;gap:.4rem;flex-wrap:wrap;justify-content:flex-end}
 .community-actions .btn{padding:.4rem .7rem;font-size:.88rem}
+.community-row a{word-break:break-all}

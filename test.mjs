@@ -39,7 +39,7 @@ async function call(path, { method = 'GET', token, body } = {}) {
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.2 sin sincronización configurada', health.version === '1.3.2' && health.sync === false, health.version);
+check('/healthz devuelve la versión 1.3.3 sin sincronización configurada', health.version === '1.3.3' && health.sync === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -72,6 +72,34 @@ check('Renombrar una de ejemplo la deja de ser ejemplo',
   renamed.status === 200 && renamed.data.community.is_example === false);
 await call('/api/communities/residencial-mirador', { method: 'PUT', token: J,
   body: { name: 'Residencial Mirador (ejemplo)' } });
+
+/* E-mail de contacto del administrador (v1.3.3) */
+const withEmail = await call('/api/communities', { method: 'POST', token: J,
+  body: { name: 'Residencial Con Correo', admin_email: 'administrador@ejemplo.es' } });
+check('Crear urbanización con e-mail de contacto',
+  withEmail.status === 201 && withEmail.data.community.admin_email === 'administrador@ejemplo.es');
+const badEmail = await call('/api/communities', { method: 'POST', token: J,
+  body: { name: 'Residencial Mal Correo', admin_email: 'esto-no-es-un-email' } });
+check('E-mail mal formado rechazado al crear', badEmail.status === 400, badEmail.data.error);
+const editedEmail = await call(`/api/communities/${withEmail.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: 'contacto@ejemplo.es' } });
+check('Editar el e-mail de contacto',
+  editedEmail.status === 200 && editedEmail.data.community.admin_email === 'contacto@ejemplo.es');
+const badEditEmail = await call(`/api/communities/${withEmail.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: 'sin-arroba.es' } });
+check('E-mail mal formado rechazado al editar', badEditEmail.status === 400, badEditEmail.data.error);
+const clearedEmail = await call(`/api/communities/${withEmail.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: '' } });
+check('E-mail de contacto se puede dejar vacío',
+  clearedEmail.status === 200 && clearedEmail.data.community.admin_email === '');
+const novaterraEmail = await call('/api/communities/novaterra', { method: 'PUT', token: A,
+  body: { admin_email: 'admin-novaterra@ejemplo.es' } });
+check('NovaTerra admite e-mail aunque no se pueda renombrar',
+  novaterraEmail.status === 200 && novaterraEmail.data.community.admin_email === 'admin-novaterra@ejemplo.es' &&
+  novaterraEmail.data.community.name === 'NovaTerra');
+const listed = await call('/api/communities', { token: J });
+check('La lista de urbanizaciones trae el e-mail',
+  listed.data.communities.find((c) => c.id === 'novaterra').admin_email === 'admin-novaterra@ejemplo.es');
 
 const logo = readFileSync(new URL('./public/logo.jpg', import.meta.url));
 const photoDataUrl = 'data:image/jpeg;base64,' + logo.toString('base64');

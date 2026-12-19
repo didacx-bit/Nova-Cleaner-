@@ -451,6 +451,8 @@ async function showDetail(id) {
 }
 
 /* ---------- Urbanizaciones ---------- */
+const validAdminEmail = (email) => !email ||
+  /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 async function showCommunities() {
   await loadCommunities();
   openModal(`
@@ -458,7 +460,8 @@ async function showCommunities() {
     <p class="meta">Nova Cleaner da servicio a estas urbanizaciones. Las de
     NovaTerra llegan solas cuando un vecino registra una incidencia allí.
     Puedes crear urbanizaciones nuevas; las de ejemplo se pueden renombrar
-    o desactivar cuando quieras.</p>
+    o desactivar cuando quieras. En cada una puedes guardar el e-mail de
+    contacto de su administrador.</p>
     <div class="community-list">
       ${communities.map((c) => `
         <div class="community-row">
@@ -467,45 +470,53 @@ async function showCommunities() {
             ${c.is_example ? '<span class="badge ejemplo">ejemplo</span>' : ''}
             ${c.active ? '' : '<span class="badge inactiva">desactivada</span>'}
             <div class="meta">${c.incident_count} incidencia(s)</div>
+            ${c.admin_email ? `<div class="meta">✉️ <a href="mailto:${esc(c.admin_email)}">${esc(c.admin_email)}</a></div>` : ''}
           </div>
-          ${c.locked ? '' : `<div class="community-actions">
-            <button class="btn" type="button" data-rename-community="${esc(c.id)}">Renombrar</button>
-            <button class="btn" type="button" data-toggle-community="${esc(c.id)}">
-              ${c.active ? 'Desactivar' : 'Activar'}</button>
+          ${c.id === 'sin-asignar' ? '' : `<div class="community-actions">
+            <button class="btn" type="button" data-edit-community="${esc(c.id)}">Editar</button>
+            ${c.locked ? '' : `<button class="btn" type="button" data-toggle-community="${esc(c.id)}">
+              ${c.active ? 'Desactivar' : 'Activar'}</button>`}
           </div>`}
         </div>`).join('')}
     </div>
     <h3>Nueva urbanización</h3>
-    <form id="communityForm">
+    <form id="communityForm" novalidate>
       <label>Nombre
         <input name="name" required maxlength="80" placeholder="Ej.: Residencial Las Palmeras">
+      </label>
+      <label>E-mail de contacto del administrador (opcional)
+        <input name="admin_email" type="email" inputmode="email" maxlength="120"
+          placeholder="Ej.: administrador@ejemplo.es">
       </label>
       <p class="error hidden" id="communityError"></p>
       <div class="actions"><button class="btn primary" type="submit">Crear urbanización</button></div>
     </form>`);
   $('#communityForm').onsubmit = async (e) => {
     e.preventDefault();
-    const name = new FormData(e.target).get('name');
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') || '').trim();
+    const adminEmail = String(fd.get('admin_email') || '').trim();
+    const showError = (msg) => {
+      const el = $('#communityError');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    };
+    if (name.length < 2) return showError('Pon el nombre de la urbanización');
+    if (!validAdminEmail(adminEmail)) {
+      return showError('Ese e-mail no parece válido. Revísalo o déjalo vacío.');
+    }
     try {
-      await api('/api/communities', { method: 'POST', body: { name } });
+      await api('/api/communities', {
+        method: 'POST', body: { name, admin_email: adminEmail },
+      });
       await loadList();
       showCommunities();
-    } catch (err) {
-      const el = $('#communityError');
-      el.textContent = err.message;
-      el.classList.remove('hidden');
-    }
+    } catch (err) { showError(err.message); }
   };
-  document.querySelectorAll('[data-rename-community]').forEach((b) => {
-    b.onclick = async () => {
-      const c = communities.find((x) => x.id === b.dataset.renameCommunity);
-      const name = prompt('Nombre de la urbanización', c.name.replace(/ \(ejemplo\)$/, ''));
-      if (!name || !name.trim()) return;
-      try {
-        await api(`/api/communities/${c.id}`, { method: 'PUT', body: { name: name.trim() } });
-        await loadList();
-        showCommunities();
-      } catch (err) { alertErr(err); }
+  document.querySelectorAll('[data-edit-community]').forEach((b) => {
+    b.onclick = () => {
+      const c = communities.find((x) => x.id === b.dataset.editCommunity);
+      if (c) editCommunity(c);
     };
   });
   document.querySelectorAll('[data-toggle-community]').forEach((b) => {
@@ -518,6 +529,51 @@ async function showCommunities() {
       } catch (err) { alertErr(err); }
     };
   });
+}
+function editCommunity(c) {
+  openModal(`
+    <h2>Editar urbanización</h2>
+    <form id="editCommunityForm" novalidate>
+      <label>Nombre
+        <input name="name" required maxlength="80" value="${esc(c.name)}"
+          ${c.locked ? 'disabled' : ''}>
+      </label>
+      ${c.locked ? '<p class="meta">Esta urbanización no se puede renombrar, pero sí puedes poner el e-mail de su administrador.</p>' : ''}
+      <label>E-mail de contacto del administrador (opcional)
+        <input name="admin_email" type="email" inputmode="email" maxlength="120"
+          placeholder="Ej.: administrador@ejemplo.es" value="${esc(c.admin_email || '')}">
+      </label>
+      <p class="error hidden" id="editCommunityError"></p>
+      <div class="actions">
+        <button class="btn" type="button" id="cancelEditCommunity">Cancelar</button>
+        <button class="btn primary" type="submit">Guardar</button>
+      </div>
+    </form>`);
+  $('#cancelEditCommunity').onclick = () => showCommunities().catch(alertErr);
+  $('#editCommunityForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const adminEmail = String(fd.get('admin_email') || '').trim();
+    const showError = (msg) => {
+      const el = $('#editCommunityError');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    };
+    if (!validAdminEmail(adminEmail)) {
+      return showError('Ese e-mail no parece válido. Revísalo o déjalo vacío.');
+    }
+    const body = { admin_email: adminEmail };
+    if (!c.locked) {
+      const name = String(fd.get('name') || '').trim();
+      if (name.length < 2) return showError('Pon el nombre de la urbanización');
+      body.name = name;
+    }
+    try {
+      await api(`/api/communities/${c.id}`, { method: 'PUT', body });
+      await loadList();
+      showCommunities();
+    } catch (err) { showError(err.message); }
+  };
 }
 $('#communitiesBtn').onclick = () => showCommunities().catch(alertErr);
 
