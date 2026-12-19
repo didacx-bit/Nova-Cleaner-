@@ -61,7 +61,7 @@ await new Promise((r) => captureServer.listen(3457, r));
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.7 sin sincronización ni correo configurados', health.version === '1.3.7' && health.sync === false && health.email === false, health.version);
+check('/healthz devuelve la versión 1.3.8 sin sincronización ni correo configurados', health.version === '1.3.8' && health.sync === false && health.email === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -142,6 +142,12 @@ const badCommunity = await call('/api/incidents', { method: 'POST', token: J, bo
   title: 'X', location: 'Y', community_id: 'no-existe' } });
 check('Urbanización inexistente rechazada', badCommunity.status === 400);
 
+const detailNew = await call(`/api/incidents/${id}`, { token: A });
+check('Sin enviar todavía, la ficha no marca correo enviado',
+  detailNew.data.emailSent === null);
+check('La foto al registrar queda como «antes de la reparación», sin duplicar en seguimiento',
+  detailNew.data.photos.length === 1 &&
+  detailNew.data.photos[0].kind === 'antes');
 const list = await call('/api/incidents?status=pendiente', { token: A });
 check('Admin ve la incidencia en la lista con portada',
   list.data.incidents.length === 1 && !!list.data.incidents[0].cover_photo_id);
@@ -200,16 +206,34 @@ check('La ficha lleva título, urbanización, ubicación, prioridad y finalizaci
   mail.body.textContent.includes('Prioridad: media') &&
   mail.body.textContent.includes('por admin') &&
   mail.body.htmlContent.includes('Fuga de agua'));
-check('La foto va adjunta',
+check('La foto inicial va adjunta como anterior a la reparación',
   Array.isArray(mail.body.attachment) && mail.body.attachment.length === 1 &&
-  mail.body.attachment[0].name === 'foto-1.jpg' &&
-  Buffer.from(mail.body.attachment[0].content, 'base64').length === logo.length);
+  mail.body.attachment[0].name === 'foto-antes-de-la-reparacion.jpg' &&
+  Buffer.from(mail.body.attachment[0].content, 'base64').length === logo.length &&
+  mail.body.textContent.includes('Fotos antes/después'));
 const detailSent = await call(`/api/incidents/${id}`, { token: A });
 check('El envío queda en el historial, con la copia oculta',
   detailSent.data.events.some((e) => e.type === 'correo' &&
     e.message.includes('Ficha enviada por correo a contacto@ejemplo.es, con copia oculta al remitente (avisos@ejemplo.es)')));
 check('La descripción registrada viaja en la ficha (no se pierde)',
   mail.body.textContent.includes('Descripción: Gotea la cisterna, ya localizada'));
+/* Asunto único por envío (v1.3.8): fecha y hora con segundos al final,
+   sin cabeceras de hilo, para que Gmail/Outlook no agrupen las fichas
+   en una misma conversación. */
+check('El asunto lleva la fecha y hora de envío con segundos',
+  /· \d{2}\/\d{2}\/\d{4},? \d{2}:\d{2}:\d{2}$/.test(mail.body.subject),
+  mail.body.subject);
+check('Sin cabeceras de hilo (References/In-Reply-To) en el envío',
+  !mail.body.headers);
+/* Constancia permanente de ficha enviada (v1.3.8): al volver a entrar
+   en la ficha se ve enviada, con destino, fecha/hora y quién. */
+check('Al reentrar, la ficha consta como enviada (destino, fecha, quién)',
+  detailSent.data.emailSent &&
+  detailSent.data.emailSent.to === 'contacto@ejemplo.es' &&
+  detailSent.data.emailSent.by === 'juanan' &&
+  detailSent.data.emailSent.copy === 'sent' &&
+  !!detailSent.data.emailSent.at,
+  JSON.stringify(detailSent.data.emailSent));
 
 /* Resolución y fotos antes/después (v1.3.6) */
 const resolution = await call(`/api/incidents/${id}/resolution`, { method: 'POST', token: J,
@@ -227,14 +251,16 @@ check('Foto anterior y posterior a la reparación',
 const photoAntes2 = await call(`/api/incidents/${id}/photos`, { method: 'POST', token: J,
   body: { photoDataUrl, kind: 'antes' } });
 const detailRepair = await call(`/api/incidents/${id}`, { token: A });
-check('Subir otra foto «antes» sustituye a la anterior (una de cada)',
+check('Subir otra foto «antes» sustituye a la inicial (una de cada, sin duplicar)',
   photoAntes2.status === 201 &&
+  detailRepair.data.photos.length === 2 &&
   detailRepair.data.photos.filter((p) => p.kind === 'antes').length === 1 &&
   detailRepair.data.photos.filter((p) => p.kind === 'despues').length === 1 &&
   detailRepair.data.incident.resolution.includes('Se cambió el mecanismo') &&
   detailRepair.data.events.some((e) => e.type === 'resolucion') &&
   detailRepair.data.events.some((e) => e.message.includes('Foto anterior a la reparación')) &&
   detailRepair.data.events.some((e) => e.message.includes('Foto posterior a la reparación')));
+await new Promise((r) => setTimeout(r, 1100)); // que cambie el segundo del asunto
 const sentRepair = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
 const mailRepair = capturedEmails[capturedEmails.length - 1];
 check('La ficha lleva la descripción de la resolución',
@@ -242,12 +268,21 @@ check('La ficha lleva la descripción de la resolución',
   mailRepair.body.textContent.includes(
     'Descripción de la resolución: Se cambió el mecanismo de la cisterna') &&
   mailRepair.body.htmlContent.includes('Descripción de la resolución'));
-check('Las fotos antes/después van adjuntas con su nombre y primero',
-  mailRepair.body.attachment.length === 3 &&
+check('Reenviar la misma ficha da un asunto distinto (no se agrupa en hilo)',
+  mailRepair.body.subject !== mail.body.subject &&
+  mailRepair.body.subject.includes('Fuga de agua'),
+  mailRepair.body.subject);
+const detailResent = await call(`/api/incidents/${id}`, { token: A });
+check('Al reenviar, la constancia se actualiza a la última vez',
+  detailResent.data.emailSent &&
+  detailResent.data.emailSent.at > detailSent.data.emailSent.at &&
+  detailResent.data.emailSent.to === 'contacto@ejemplo.es',
+  detailResent.data.emailSent?.at);
+check('Las fotos antes/después van adjuntas con su nombre y primero, sin duplicar la inicial',
+  mailRepair.body.attachment.length === 2 &&
   mailRepair.body.attachment[0].name === 'foto-antes-de-la-reparacion.jpg' &&
   mailRepair.body.attachment[1].name === 'foto-despues-de-la-reparacion.jpg' &&
-  mailRepair.body.attachment[2].name === 'foto-1.jpg' &&
-  mailRepair.body.textContent.includes('Fotos antes/después')); 
+  mailRepair.body.textContent.includes('Fotos antes/después'));
 const clearedResolution = await call(`/api/incidents/${id}/resolution`, { method: 'POST', token: J,
   body: { resolution: '' } });
 check('La descripción de la resolución se puede borrar',
@@ -295,6 +330,11 @@ check('Si el envío falla, avisa y la incidencia sigue finalizada',
   stillFinished.data.events.some((e) => e.type === 'correo' &&
     e.message.includes('No se pudo enviar') &&
     e.message.includes('Brevo respondió: account_not_activated')));
+check('Un intento fallido no borra la constancia del envío que sí salió',
+  stillFinished.data.emailSent &&
+  stillFinished.data.emailSent.to === 'contacto@ejemplo.es' &&
+  stillFinished.data.emailSent.copy === 'failed',
+  JSON.stringify(stillFinished.data.emailSent));
 captureMode = 'ok';
 await stop();
 await start();
@@ -304,6 +344,32 @@ check('Sin variables de envío, el botón avisa y no manda nada',
   sendNotConfigured.status === 200 &&
   sendNotConfigured.data.email.status === 'not-configured' &&
   capturedEmails.length === capturedBefore);
+
+/* Foto inicial de NovaTerra (v1.3.8): también es la de antes. */
+await stop();
+await start({ SYNC_SECRET: 'secreto-de-prueba-local' });
+const syncRes = await fetch(`${BASE}/api/sync/novaterra`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-sync-secret': 'secreto-de-prueba-local' },
+  body: JSON.stringify({ kind: 'upsert', external_id: 'nt-prueba-foto-antes',
+    type: 'incidencia', title: 'Farola fundida', location: 'Jardín',
+    description: 'No enciende', priority: 'media', author: 'Vecina B2F',
+    photo: { dataUrl: photoDataUrl, external_photo_id: 'nt-foto-1' } }),
+});
+const syncData = await syncRes.json().catch(() => ({}));
+const detailSync = syncData.incident_id
+  ? await call(`/api/incidents/${syncData.incident_id}`, { token: A }) : { data: {} };
+check('La foto inicial de NovaTerra queda como «antes de la reparación»',
+  syncRes.status === 201 && detailSync.data.photos?.length === 1 &&
+  detailSync.data.photos[0].kind === 'antes');
+const replaceSyncAntes = await call(`/api/incidents/${syncData.incident_id}/photos`,
+  { method: 'POST', token: J, body: { photoDataUrl, kind: 'antes' } });
+const detailSync2 = await call(`/api/incidents/${syncData.incident_id}`, { token: A });
+check('Cambiar la foto «antes» sustituye también la inicial de NovaTerra',
+  replaceSyncAntes.status === 201 && detailSync2.data.photos.length === 1 &&
+  detailSync2.data.photos[0].kind === 'antes' &&
+  detailSync2.data.photos[0].uploaded_by === 'juanan');
+await call(`/api/incidents/${syncData.incident_id}`, { method: 'DELETE', token: A });
 
 await stop();
 await start();

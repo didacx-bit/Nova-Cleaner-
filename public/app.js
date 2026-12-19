@@ -298,7 +298,7 @@ function incidentForm(i = null) {
         <textarea name="description" maxlength="2000"
           placeholder="Qué pasa, desde cuándo…">${esc(i?.description || '')}</textarea>
       </label>
-      ${i ? '' : `<label>Foto del desperfecto
+      ${i ? '' : `<label>Foto del desperfecto (será la de antes de la reparación)
         <input name="photo" type="file" accept="image/*">
       </label><img id="photoPreview" class="photo-preview zoomable hidden" alt="Vista previa" title="Pincha para ampliar">`}
       <p class="error hidden" id="formError"></p>
@@ -349,7 +349,7 @@ $('#newBtn').onclick = () => incidentForm();
 
 /* ---------- Detalle / seguimiento ---------- */
 async function showDetail(id, notice = null) {
-  const { incident: i, photos, events } = await api(`/api/incidents/${id}`);
+  const { incident: i, photos, events, emailSent } = await api(`/api/incidents/${id}`);
   const isAdmin = me.role === 'administrador';
   const canEdit = isAdmin || i.created_by === me.username;
   /* Botón «Enviar al administrador» (v1.3.4): se habilita al finalizar
@@ -364,6 +364,16 @@ async function showDetail(id, notice = null) {
     : !adminEmail
       ? 'Esta urbanización no tiene e-mail de administrador guardado (Urbanizaciones → Editar).'
       : `Manda la ficha a ${adminEmail}, con copia oculta al remitente.`;
+  /* Constancia permanente de ficha enviada (v1.3.8): viene del
+     historial, así se ve también al salir y volver a entrar, y al
+     reenviar se actualiza a la última vez. */
+  const emailSentNotice = emailSent
+    ? `✅ Ficha enviada por correo${emailSent.to ? ` a ${emailSent.to}` : ''}` +
+      ` el ${fmtDate(emailSent.at)} por ${emailSent.by}.` +
+      (emailSent.copy === 'failed' ? ' La copia oculta al remitente falló.'
+        : emailSent.copy === 'sent' ? ' Con copia oculta al remitente.'
+        : emailSent.copy === 'same' ? ' Es el propio remitente, sin copia duplicada.' : '')
+    : '';
   /* Resolución (v1.3.6): descripción de cómo se resolvió y foto
      anterior y posterior a la reparación; viajan en la ficha por
      correo al administrador, no a NovaTerra. */
@@ -410,9 +420,12 @@ async function showDetail(id, notice = null) {
     </div>
     <div class="actions">
       <button class="btn ${canSendEmail ? 'primary' : ''}" id="sendEmailBtn" type="button"
-        ${canSendEmail ? '' : 'disabled'}>✉️ Enviar al administrador</button>
+        ${canSendEmail ? '' : 'disabled'}>${emailSent
+          ? '✉️ Volver a enviar al administrador' : '✉️ Enviar al administrador'}</button>
     </div>
     <p class="meta">${esc(sendEmailHint)}</p>
+    ${emailSentNotice
+      ? `<p class="notice">${esc(emailSentNotice)}</p>` : ''}
 
     <h3>Resolución</h3>
     <p class="meta">Cómo se resolvió, con la foto anterior y la posterior a
@@ -478,15 +491,10 @@ async function showDetail(id, notice = null) {
       sendEmailBtn.textContent = '✉️ Enviando…';
       try {
         const { email } = await api(`/api/incidents/${id}/send-email`, { method: 'POST' });
-        const sentNotice = email.copy === 'sent'
-          ? { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}, con copia oculta al remitente (${email.copyTo}).` }
-          : email.copy === 'failed'
-            ? { kind: 'warn', text: `✅ Ficha enviada por correo a ${email.to}, pero la copia oculta al remitente (${email.copyTo}) falló.` }
-            : email.copy === 'same'
-              ? { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to} (es el propio remitente, sin copia duplicada).` }
-              : { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}.` };
+        // Si salió, la constancia permanente de la ficha (v1.3.8) es
+        // la confirmación: destino, fecha y hora, y copia oculta.
+        if (email.status === 'sent') { showDetail(id); return; }
         const notices = {
-          sent: sentNotice,
           'not-configured': { kind: 'warn', text: '⚠️ No se ha enviado: el envío de correo aún no está configurado en el servidor.' },
           failed: { kind: 'warn', text: `⚠️ No se pudo enviar la ficha a ${email.to}.` +
             (email.detail ? ` Brevo respondió: ${email.detail}` : ' Inténtalo de nuevo en un rato.') },

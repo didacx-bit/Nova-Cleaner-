@@ -15,7 +15,11 @@ dos personas: **Diego (administrador)** y **Juanan (usuario)**.
   administrador»); nada se envía solo. En la ventana de la incidencia
   se indica la **descripción de la resolución** y una foto **anterior**
   y otra **posterior** a la reparación (v1.3.6), que viajan en esa
-  ficha; como las notas, no viajan a NovaTerra. Lista con filtro por
+  ficha; como las notas, no viajan a NovaTerra. La foto adjunta al
+  registrar la incidencia —también la que trae el vecino desde
+  NovaTerra— queda directamente como la **anterior** a la reparación,
+  sin duplicarla en seguimiento; subir otra en ese hueco la sustituye
+  (v1.3.8). Lista con filtro por
   urbanización y selector al crear. Las incidencias anteriores a v1.3
   quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita
@@ -233,7 +237,7 @@ Sin las variables, cada app funciona igual sin sincronizar y los
 avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 `/healthz` devuelve `sync: true/false` en ambas apps.
 
-## Correo al administrador (v1.3.4, copia oculta v1.3.5, resolución v1.3.6, diagnóstico v1.3.7)
+## Correo al administrador (v1.3.4, copia oculta v1.3.5, resolución v1.3.6, diagnóstico v1.3.7, asunto único v1.3.8)
 
 En la ventana de una incidencia, al pasarla a **finalizada** se habilita
 el botón **«Enviar al administrador»**. Al pulsarlo se manda la ficha
@@ -250,7 +254,18 @@ vez sin ella y la ventana avisa de que la copia falló, sin perder el
 envío principal. El resultado se enseña en la ventana y queda en el
 historial: si Brevo acepta, con su identificador de mensaje (para buscarlo
 en Brevo → Transaccional); si rechaza (cuenta aún en revisión, IP no
-autorizada…), con el código y mensaje que devuelva Brevo (v1.3.7). Si la urbanización no tiene e-mail, el botón queda
+autorizada…), con el código y mensaje que devuelva Brevo (v1.3.7). El
+asunto lleva al final la fecha y hora de envío con segundos
+(«[Nova Cleaner] Incidencia finalizada: <título> (<urbanización>) ·
+19/12/2026, 11:53:50»): sin eso, Gmail y Outlook agrupaban en un mismo
+hilo las fichas con el mismo asunto —al reenviar una, o dos con el mismo
+título y urbanización— en vez de llegar como correos independientes
+(v1.3.8). Y la ventana de la incidencia enseña de forma permanente
+«✅ Ficha enviada por correo a <destino> el <fecha y hora> por <quién>»
+—también al salir y volver a entrar, leído del historial, así vale para
+fichas enviadas antes de esta versión; al reenviar se actualiza a la
+última vez y el botón pasa a «Volver a enviar al administrador»—.
+Si la urbanización no tiene e-mail, el botón queda
 deshabilitado con el motivo. Nada se envía automáticamente al
 finalizar.
 

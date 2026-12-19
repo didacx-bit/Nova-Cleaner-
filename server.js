@@ -438,11 +438,21 @@ const fmtDateEmail = (iso) => {
 };
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Fecha y hora de envío con segundos, para el asunto (v1.3.8).
+const fmtSentEmail = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' :
+    new Intl.DateTimeFormat('es-ES', {
+      timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit',
+      year: 'numeric', hour: '2-digit', minute: '2-digit',
+      second: '2-digit',
+    }).format(d);
+};
 
 // Ficha de la incidencia para el correo (texto y HTML con los mismos
 // datos). photoInfo: { total, attached, antes, despues } — si la foto
 // anterior/posterior a la reparación va adjunta (v1.3.6).
-function incidentEmail(incident, finishedBy, finishedAt, photoInfo) {
+function incidentEmail(incident, finishedBy, finishedAt, photoInfo, sentAt) {
   const author = incident.external_id && incident.external_author
     ? incident.external_author : incident.created_by;
   const rows = [
@@ -470,8 +480,19 @@ function incidentEmail(incident, finishedBy, finishedAt, photoInfo) {
   } else if (photoInfo.attached) {
     rows.push(['Fotos', `${photoInfo.attached} adjunta(s)`]);
   }
+  /* Asunto único por envío (v1.3.8): Gmail y Outlook agrupan en un
+     mismo hilo los correos con el mismo asunto entre el mismo
+     remitente y destinatario, y al reenviar una ficha (o mandar dos
+     con el mismo título y urbanización) llegaban como un solo hilo
+     en vez de correos independientes (Diego, 2026-12-19). Añadir la
+     fecha y hora de envío, con segundos, hace cada asunto distinto
+     sin dejar de entenderse de un vistazo. No se manda ninguna
+     cabecera References/In-Reply-To: el Message-ID único lo pone
+     Brevo en cada envío. */
+  const sent = fmtSentEmail(sentAt || new Date());
   const subject = `[Nova Cleaner] Incidencia finalizada: ${incident.title}` +
-    (incident.community_name ? ` (${incident.community_name})` : '');
+    (incident.community_name ? ` (${incident.community_name})` : '') +
+    (sent ? ` · ${sent}` : '');
   const text = 'Hola,\n\nSe ha finalizado esta incidencia en Nova Cleaner:\n\n' +
     rows.map(([k, v]) => `${k}: ${v}`).join('\n') +
     '\n\n— Nova Cleaner\n';
@@ -532,7 +553,7 @@ async function sendIncidentEmail(incident, finishedBy, finishedAt) {
     const mail = incidentEmail(incident, finishedBy, finishedAt, {
       total: photos.length, attached: attachments.length,
       antes: attachedKinds.antes, despues: attachedKinds.despues,
-    });
+    }, new Date());
     const copyTo = EMAIL_FROM;
     const sameAsSender = to.toLowerCase() === copyTo.toLowerCase();
     const payload = {
@@ -763,9 +784,12 @@ async function syncFromNovaTerra(req, res) {
         const dup = extPhotoId
           ? await db.query('SELECT id FROM photos WHERE external_id = $1', [extPhotoId])
           : [];
+        // La foto con la que el vecino registra en NovaTerra también
+        // es la de antes de la reparación (v1.3.8), igual que al
+        // crearla aquí: va a ese hueco, no a seguimiento.
         await db.query(
-          `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, external_id, kind)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'antes')`,
           [crypto.randomUUID(), id, photo.data, photo.mime,
            fields.external_author || 'NovaTerra', createdAt,
            dup.length ? '' : extPhotoId]);
@@ -1071,8 +1095,13 @@ async function api(req, res, url) {
        VALUES ($1,$2,$3,$4,$5,'pendiente',$6,$7,$8,$9)`,
       [id, title, cleanText(body.description, 2000), location, priority, user.username, communityId, now, now]);
     if (photo) {
+      // La foto al registrar es la de antes de la reparación
+      // (v1.3.8, Diego 2026-12-19): queda en ese hueco de la
+      // Resolución, sin duplicarla en seguimiento. Si luego se sube
+      // otra en el hueco «antes», la sustituye como hasta ahora.
       await db.query(
-        'INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
+        `INSERT INTO photos (id, incident_id, data, mime, uploaded_by, created_at, kind)
+         VALUES ($1,$2,$3,$4,$5,$6,'antes')`,
         [crypto.randomUUID(), id, photo.data, photo.mime, user.username, now]);
     }
     await addEvent(id, user.username, 'creada', 'Incidencia registrada');
@@ -1089,7 +1118,27 @@ async function api(req, res, url) {
         'SELECT id, mime, uploaded_by, created_at, kind FROM photos WHERE incident_id = $1 ORDER BY created_at ASC', [id]);
       const events = await db.query(
         'SELECT username, type, message, created_at FROM events WHERE incident_id = $1 ORDER BY created_at ASC', [id]);
-      return sendJson(res, 200, { incident, photos, events });
+      /* Constancia permanente de ficha enviada (v1.3.8, Diego
+         2026-12-19): la ventana debe decir «enviada» también al salir
+         y volver a entrar, no solo al pulsar el botón. Se lee del
+         historial (último evento correo con envío hecho), así vale
+         también para fichas enviadas antes de esta versión y al
+         reenviar se actualiza a la última vez. Un intento fallido
+         posterior no borra el envío que sí salió. */
+      const lastSent = [...events].reverse().find((e) =>
+        e.type === 'correo' && e.message.startsWith('Ficha enviada por correo a '));
+      const sentTo = lastSent
+        ? (/^Ficha enviada por correo a ([^,;(]+)/.exec(lastSent.message) || [])[1]
+        : '';
+      const emailSent = lastSent ? {
+        to: (sentTo || '').trim(),
+        at: lastSent.created_at,
+        by: lastSent.username,
+        copy: lastSent.message.includes('falló') ? 'failed'
+          : lastSent.message.includes('sin copia duplicada') ? 'same'
+          : lastSent.message.includes('con copia oculta') ? 'sent' : '',
+      } : null;
+      return sendJson(res, 200, { incident, photos, events, emailSent });
     }
     if (!parts[3] && method === 'PUT') {
       if (user.role !== 'administrador' && incident.created_by !== user.username) {
@@ -1243,9 +1292,11 @@ async function api(req, res, url) {
       // del mismo tipo sustituye a la anterior de ese hueco.
       const kind = ['antes', 'despues'].includes(body.kind) ? body.kind : '';
       if (kind) {
+        // Sustituye a la que hubiera en el hueco, incluida la foto
+        // inicial de NovaTerra (v1.3.8): se borra solo la copia de
+        // aquí; en NovaTerra la foto del vecino sigue como estaba.
         await db.query(
-          `DELETE FROM photos WHERE incident_id = $1 AND kind = $2
-             AND (external_id = '' OR external_id IS NULL)`, [id, kind]);
+          'DELETE FROM photos WHERE incident_id = $1 AND kind = $2', [id, kind]);
       }
       const photoId = crypto.randomUUID();
       await db.query(
