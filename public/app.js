@@ -488,7 +488,8 @@ async function showDetail(id, notice = null) {
         const notices = {
           sent: sentNotice,
           'not-configured': { kind: 'warn', text: '⚠️ No se ha enviado: el envío de correo aún no está configurado en el servidor.' },
-          failed: { kind: 'warn', text: `⚠️ No se pudo enviar la ficha a ${email.to}. Inténtalo de nuevo en un rato.` },
+          failed: { kind: 'warn', text: `⚠️ No se pudo enviar la ficha a ${email.to}.` +
+            (email.detail ? ` Brevo respondió: ${email.detail}` : ' Inténtalo de nuevo en un rato.') },
         };
         showDetail(id, notices[email.status] ||
           { kind: 'warn', text: '⚠️ No se pudo enviar la ficha.' });

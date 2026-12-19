@@ -233,7 +233,7 @@ Sin las variables, cada app funciona igual sin sincronizar y los
 avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 `/healthz` devuelve `sync: true/false` en ambas apps.
 
-## Correo al administrador (v1.3.4, copia oculta v1.3.5, resolución v1.3.6)
+## Correo al administrador (v1.3.4, copia oculta v1.3.5, resolución v1.3.6, diagnóstico v1.3.7)
 
 En la ventana de una incidencia, al pasarla a **finalizada** se habilita
 el botón **«Enviar al administrador»**. Al pulsarlo se manda la ficha
@@ -248,7 +248,9 @@ copia. Si el e-mail del administrador es el propio remitente, no se
 duplica. Si Brevo rechazara el correo con la copia, se reintenta una
 vez sin ella y la ventana avisa de que la copia falló, sin perder el
 envío principal. El resultado se enseña en la ventana y queda en el
-historial. Si la urbanización no tiene e-mail, el botón queda
+historial: si Brevo acepta, con su identificador de mensaje (para buscarlo
+en Brevo → Transaccional); si rechaza (cuenta aún en revisión, IP no
+autorizada…), con el código y mensaje que devuelva Brevo (v1.3.7). Si la urbanización no tiene e-mail, el botón queda
 deshabilitado con el motivo. Nada se envía automáticamente al
 finalizar.
 

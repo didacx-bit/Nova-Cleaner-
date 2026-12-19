@@ -53,7 +53,7 @@ const captureServer = createServer((req, res) => {
       (captureMode === 'fail-bcc' && !body.bcc);
     res.writeHead(ok ? 201 : 500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(ok
-      ? { messageId: 'capturado-en-local' } : { message: 'fallo simulado' }));
+      ? { messageId: 'capturado-en-local' } : { code: 'account_not_activated', message: 'fallo simulado' }));
   });
 });
 await new Promise((r) => captureServer.listen(3457, r));
@@ -61,7 +61,7 @@ await new Promise((r) => captureServer.listen(3457, r));
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.6 sin sincronización ni correo configurados', health.version === '1.3.6' && health.sync === false && health.email === false, health.version);
+check('/healthz devuelve la versión 1.3.7 sin sincronización ni correo configurados', health.version === '1.3.7' && health.sync === false && health.email === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -290,9 +290,11 @@ const sendFailed = await call(`/api/incidents/${id}/send-email`, { method: 'POST
 const stillFinished = await call(`/api/incidents/${id}`, { token: A });
 check('Si el envío falla, avisa y la incidencia sigue finalizada',
   sendFailed.status === 200 && sendFailed.data.email.status === 'failed' &&
+  sendFailed.data.email.detail.includes('account_not_activated') &&
   stillFinished.data.incident.status === 'finalizada' &&
   stillFinished.data.events.some((e) => e.type === 'correo' &&
-    e.message.includes('No se pudo enviar')));
+    e.message.includes('No se pudo enviar') &&
+    e.message.includes('Brevo respondió: account_not_activated')));
 captureMode = 'ok';
 await stop();
 await start();

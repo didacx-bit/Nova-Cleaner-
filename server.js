@@ -554,22 +554,49 @@ async function sendIncidentEmail(incident, finishedBy, finishedAt) {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
     });
+    /* El cuerpo de la respuesta de Brevo se guarda (recortado y sin
+       secretos) para poder diagnosticar: si acepta, su messageId
+       permite buscar el correo en los registros de Brevo; si rechaza
+       (cuenta aún en revisión, IP no autorizada, remitente no válido…),
+       su código y mensaje quedan en el historial y en la ventana, en
+       vez de un «no se pudo» genérico (v1.3.7). */
+    const readBrevo = async (res) => {
+      const data = await res.json().catch(() => ({}));
+      const detail = [data.code, data.message].filter(Boolean).join(': ')
+        .replace(/\s+/g, ' ').slice(0, 200);
+      return { messageId: String(data.messageId || '').slice(0, 120), detail };
+    };
     let res = await postEmail(payload);
     if (!res.ok && payload.bcc) {
       // La copia oculta no debe tumbar el envío principal: reintento
       // una vez sin bcc y se avisa de que la copia falló.
-      console.log(`Correo con copia oculta rechazado (HTTP ${res.status}); ` +
-        'reintentando sin copia.');
+      const first = await readBrevo(res);
+      console.log(`Correo con copia oculta rechazado (HTTP ${res.status}` +
+        `${first.detail ? `, ${first.detail}` : ''}); reintentando sin copia.`);
       const { bcc, ...withoutCopy } = payload;
       res = await postEmail(withoutCopy);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return { status: 'sent', to, copy: 'failed', copyTo };
+      const second = await readBrevo(res);
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}`);
+        err.detail = second.detail || first.detail;
+        throw err;
+      }
+      return { status: 'sent', to, copy: 'failed', copyTo,
+        messageId: second.messageId, detail: first.detail };
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { status: 'sent', to, copy: sameAsSender ? 'same' : 'sent', copyTo };
+    const body = await readBrevo(res);
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.detail = body.detail;
+      throw err;
+    }
+    return { status: 'sent', to, copy: sameAsSender ? 'same' : 'sent', copyTo,
+      messageId: body.messageId };
   } catch (err) {
-    console.log(`Correo de ficha no enviado: ${String(err.message || err).slice(0, 120)}`);
-    return { status: 'failed', to };
+    const detail = String(err.detail || err.message || err)
+      .replace(/\s+/g, ' ').slice(0, 200);
+    console.log(`Correo de ficha no enviado: ${detail}`);
+    return { status: 'failed', to, detail };
   }
 }
 
@@ -1174,9 +1201,11 @@ async function api(req, res, url) {
             ? `Ficha enviada por correo a ${email.to} (es el propio remitente, sin copia duplicada)`
             : `Ficha enviada por correo a ${email.to}`;
       const messages = {
-        sent: sentMessage,
+        sent: sentMessage + (email.messageId
+          ? ` (id. Brevo: ${email.messageId})` : ''),
         'not-configured': `Sin correo: el envío no está configurado en el servidor (destino ${email.to})`,
-        failed: `No se pudo enviar la ficha por correo a ${email.to}`,
+        failed: `No se pudo enviar la ficha por correo a ${email.to}` +
+          (email.detail ? ` — Brevo respondió: ${email.detail}` : ''),
       };
       if (messages[email.status]) {
         await addEvent(id, user.username, 'correo', messages[email.status]);
