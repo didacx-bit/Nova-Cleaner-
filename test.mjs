@@ -3,6 +3,7 @@
 // comprueba permisos, reinicia el servidor (persistencia) y elimina.
 import { spawn } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 
 const PORT = 3456;
 const BASE = `http://localhost:${PORT}`;
@@ -12,9 +13,9 @@ function check(name, ok, extra = '') {
   results.push(`${ok ? 'OK  ' : 'FALLO'} ${name}${extra ? ' — ' + extra : ''}`);
   if (!ok) process.exitCode = 1;
 }
-async function start() {
+async function start(extraEnv = {}) {
   server = spawn('node', ['server.js'], {
-    env: { ...process.env, PORT: String(PORT), DATABASE_URL: '', SQLITE_PATH: new URL('./data/test.db', import.meta.url).pathname, SYNC_SECRET: '', NOVATERRA_URL: '' },
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: '', SQLITE_PATH: new URL('./data/test.db', import.meta.url).pathname, SYNC_SECRET: '', NOVATERRA_URL: '', BREVO_API_KEY: '', EMAIL_FROM: '', EMAIL_API_URL: '', ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (let i = 0; i < 50; i++) {
@@ -36,10 +37,30 @@ async function call(path, { method = 'GET', token, body } = {}) {
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
+/* Servidor de captura del correo (v1.3.4): hace de Brevo en local,
+   sin mandar ningún correo real. captureMode decide si acepta o falla. */
+const capturedEmails = [];
+let captureMode = 'ok';
+const captureServer = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    capturedEmails.push({
+      headers: req.headers,
+      body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
+    });
+    res.writeHead(captureMode === 'ok' ? 201 : 500,
+      { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(captureMode === 'ok'
+      ? { messageId: 'capturado-en-local' } : { message: 'fallo simulado' }));
+  });
+});
+await new Promise((r) => captureServer.listen(3457, r));
+
 rmSync(new URL('./data/test.db', import.meta.url), { force: true });
 const health = await start();
 check('Servidor arranca en local', health.ok, `BD: ${health.db}`);
-check('/healthz devuelve la versión 1.3.3 sin sincronización configurada', health.version === '1.3.3' && health.sync === false, health.version);
+check('/healthz devuelve la versión 1.3.4 sin sincronización ni correo configurados', health.version === '1.3.4' && health.sync === false && health.email === false, health.version);
 
 const bad = await call('/api/login', { method: 'POST', body: { username: 'admin', password: 'mal' } });
 check('Login incorrecto rechazado', bad.status === 401);
@@ -135,12 +156,69 @@ const edited = await call(`/api/incidents/${id}`, { method: 'PUT', token: J, bod
   title: 'Fuga de agua (prueba editada)', location: 'Portal 3, planta 2, baño',
   priority: 'media', description: 'Gotea la cisterna, ya localizada', community_id: newCommunity.data.community.id } });
 check('Editar incidencia y moverla de urbanización', edited.data.incident.title.includes('editada') && edited.data.incident.community_id === newCommunity.data.community.id);
+const sendTooEarly = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+check('Enviar al administrador antes de finalizar, rechazado', sendTooEarly.status === 400, sendTooEarly.data.error);
 const finished = await call(`/api/incidents/${id}/status`, { method: 'POST', token: A, body: { status: 'finalizada' } });
 check('Estado iniciada → finalizada', finished.data.incident.status === 'finalizada');
+check('Al finalizar no se envía nada solo (botón manual)', capturedEmails.length === 0);
+const sendNoRecipient = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+check('Sin e-mail en la urbanización, enviar avisa y no rompe',
+  sendNoRecipient.status === 400 && capturedEmails.length === 0, sendNoRecipient.data.error);
 const reopen = await call(`/api/incidents/${id}/status`, { method: 'POST', token: J, body: { status: 'iniciada' } });
 check('Juanan no puede reabrir una finalizada', reopen.status === 403);
 const delByJuanan = await call(`/api/incidents/${id}`, { method: 'DELETE', token: J });
 check('Juanan no puede eliminar', delByJuanan.status === 403);
+
+/* Botón «Enviar al administrador» (v1.3.4) con envío capturado */
+await stop();
+const healthEmail = await start({
+  BREVO_API_KEY: 'clave-de-prueba-local', EMAIL_FROM: 'avisos@ejemplo.es',
+  EMAIL_API_URL: 'http://localhost:3457/email',
+});
+check('/healthz marca el correo configurado con las variables', healthEmail.email === true);
+await call(`/api/communities/${newCommunity.data.community.id}`,
+  { method: 'PUT', token: A, body: { admin_email: 'contacto@ejemplo.es' } });
+const sent = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+check('Botón envía la ficha al administrador de la urbanización',
+  sent.status === 200 && sent.data.email.status === 'sent' &&
+  sent.data.email.to === 'contacto@ejemplo.es' && capturedEmails.length === 1);
+const mail = capturedEmails[0];
+check('El correo lleva remitente, destino y clave por cabecera',
+  mail.body.sender.email === 'avisos@ejemplo.es' &&
+  mail.body.to[0].email === 'contacto@ejemplo.es' &&
+  mail.headers['api-key'] === 'clave-de-prueba-local');
+check('La ficha lleva título, urbanización, ubicación, prioridad y finalización',
+  mail.body.subject.includes('Fuga de agua') &&
+  mail.body.textContent.includes('Residencial Las Palmeras') &&
+  mail.body.textContent.includes('Portal 3, planta 2, baño') &&
+  mail.body.textContent.includes('Prioridad: media') &&
+  mail.body.textContent.includes('por admin') &&
+  mail.body.htmlContent.includes('Fuga de agua'));
+check('La foto va adjunta',
+  Array.isArray(mail.body.attachment) && mail.body.attachment.length === 1 &&
+  mail.body.attachment[0].name === 'foto-1.jpg' &&
+  Buffer.from(mail.body.attachment[0].content, 'base64').length === logo.length);
+const detailSent = await call(`/api/incidents/${id}`, { token: A });
+check('El envío queda en el historial',
+  detailSent.data.events.some((e) => e.type === 'correo' &&
+    e.message.includes('Ficha enviada por correo a contacto@ejemplo.es')));
+captureMode = 'fail';
+const sendFailed = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+const stillFinished = await call(`/api/incidents/${id}`, { token: A });
+check('Si el envío falla, avisa y la incidencia sigue finalizada',
+  sendFailed.status === 200 && sendFailed.data.email.status === 'failed' &&
+  stillFinished.data.incident.status === 'finalizada' &&
+  stillFinished.data.events.some((e) => e.type === 'correo' &&
+    e.message.includes('No se pudo enviar')));
+captureMode = 'ok';
+await stop();
+await start();
+const capturedBefore = capturedEmails.length;
+const sendNotConfigured = await call(`/api/incidents/${id}/send-email`, { method: 'POST', token: J });
+check('Sin variables de envío, el botón avisa y no manda nada',
+  sendNotConfigured.status === 200 &&
+  sendNotConfigured.data.email.status === 'not-configured' &&
+  capturedEmails.length === capturedBefore);
 
 await stop();
 await start();
@@ -161,5 +239,6 @@ check('La página principal se sirve con el título',
   (await home.text()).includes('Gestión de incidencias'));
 
 await stop();
+captureServer.close();
 console.log(results.join('\n'));
 console.log(process.exitCode ? '\nALGUNA PRUEBA FALLÓ' : '\nTODAS LAS PRUEBAS OK');

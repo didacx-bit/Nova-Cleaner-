@@ -18,6 +18,9 @@ button,input,select,textarea{font:inherit}
 .btn.big{width:100%;padding:.8rem;font-size:1.05rem}
 .btn:disabled{opacity:.55;cursor:default}
 .error{color:var(--alta);font-weight:600}
+.notice{background:#e6f5ec;border:1px solid #bfe3cf;color:#14532d;border-radius:12px;
+  padding:.7rem .9rem;font-weight:600;overflow-wrap:anywhere}
+.notice.warn{background:#fdf3e3;border-color:#f0ddba;color:#7a4d00}
 label{display:block;margin:.8rem 0;font-weight:600;font-size:.92rem}
 /* font-size:16px evita el zoom automático de iOS al tocar un campo
    (con menos de 16px Safari amplía la página y el contenido parece cortado) */

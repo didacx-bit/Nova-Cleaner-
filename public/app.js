@@ -348,10 +348,21 @@ function incidentForm(i = null) {
 $('#newBtn').onclick = () => incidentForm();
 
 /* ---------- Detalle / seguimiento ---------- */
-async function showDetail(id) {
+async function showDetail(id, notice = null) {
   const { incident: i, photos, events } = await api(`/api/incidents/${id}`);
   const isAdmin = me.role === 'administrador';
   const canEdit = isAdmin || i.created_by === me.username;
+  /* Botón «Enviar al administrador» (v1.3.4): se habilita al finalizar
+     la incidencia y manda su ficha por correo al e-mail guardado en su
+     urbanización. Sin e-mail queda deshabilitado con el motivo. */
+  const community = communities.find((c) => c.id === i.community_id) || {};
+  const adminEmail = (community.admin_email || '').trim();
+  const canSendEmail = i.status === 'finalizada' && !!adminEmail;
+  const sendEmailHint = i.status !== 'finalizada'
+    ? 'Se habilita al finalizar la incidencia.'
+    : !adminEmail
+      ? 'Esta urbanización no tiene e-mail de administrador guardado (Urbanizaciones → Editar).'
+      : `Manda la ficha a ${adminEmail}.`;
   openModal(`
     <h2>${esc(i.title)}</h2>
     <span class="badge ${i.status}">${esc(i.status)}</span>
@@ -368,12 +379,18 @@ async function showDetail(id) {
       : ''}
     ${i.description ? `<p>${esc(i.description)}</p>` : ''}
 
+    ${notice ? `<p class="notice ${notice.kind === 'warn' ? 'warn' : ''}">${esc(notice.text)}</p>` : ''}
     <h3>Cambiar estado</h3>
     <div class="status-row">
       ${['pendiente', 'iniciada', 'finalizada'].map((s) => `
         <button class="btn ${i.status === s ? 'active primary' : ''}" data-status="${s}"
           ${i.status === s ? 'disabled' : ''} type="button">${s}</button>`).join('')}
     </div>
+    <div class="actions">
+      <button class="btn ${canSendEmail ? 'primary' : ''}" id="sendEmailBtn" type="button"
+        ${canSendEmail ? '' : 'disabled'}>✉️ Enviar al administrador</button>
+    </div>
+    <p class="meta">${esc(sendEmailHint)}</p>
 
     <h3>Fotos</h3>
     <div class="photos">
@@ -416,6 +433,26 @@ async function showDetail(id) {
       } catch (err) { alertErr(err); }
     };
   });
+  const sendEmailBtn = $('#sendEmailBtn');
+  if (sendEmailBtn && canSendEmail) {
+    sendEmailBtn.onclick = async () => {
+      // Deshabilitado mientras envía: nada de dobles toques ni duplicados.
+      sendEmailBtn.disabled = true;
+      sendEmailBtn.textContent = '✉️ Enviando…';
+      try {
+        const { email } = await api(`/api/incidents/${id}/send-email`, { method: 'POST' });
+        const notices = {
+          sent: { kind: 'ok', text: `✅ Ficha enviada por correo a ${email.to}.` },
+          'not-configured': { kind: 'warn', text: '⚠️ No se ha enviado: el envío de correo aún no está configurado en el servidor.' },
+          failed: { kind: 'warn', text: `⚠️ No se pudo enviar la ficha a ${email.to}. Inténtalo de nuevo en un rato.` },
+        };
+        showDetail(id, notices[email.status] ||
+          { kind: 'warn', text: '⚠️ No se pudo enviar la ficha.' });
+      } catch (err) {
+        showDetail(id, { kind: 'warn', text: `⚠️ ${err.message}` });
+      }
+    };
+  }
   document.querySelectorAll('[data-del-photo]').forEach((b) => {
     b.onclick = async () => {
       if (!confirm('¿Eliminar esta foto?')) return;
@@ -461,7 +498,8 @@ async function showCommunities() {
     NovaTerra llegan solas cuando un vecino registra una incidencia allí.
     Puedes crear urbanizaciones nuevas; las de ejemplo se pueden renombrar
     o desactivar cuando quieras. En cada una puedes guardar el e-mail de
-    contacto de su administrador.</p>
+    contacto de su administrador: a esa dirección se manda la ficha de
+    una incidencia finalizada con el botón «Enviar al administrador».</p>
     <div class="community-list">
       ${communities.map((c) => `
         <div class="community-row">

@@ -46,6 +46,33 @@ if ((SYNC_SECRET || NOVATERRA_URL) && !syncConfigured) {
     '(16+ caracteres) y NOVATERRA_URL en el entorno (sin valores en los logs).');
 }
 
+/* Correo al administrador (v1.3.4): en la ventana de la incidencia,
+ * al finalizarla se habilita el botón «Enviar al administrador», que
+ * manda su ficha por correo al administrador de la urbanización
+ * (communities.admin_email, v1.3.3), si lo tiene. Nada se envía solo.
+ * El envío va por la API de Brevo (plan gratuito, sin dependencias:
+ * fetch de Node) y SOLO si Diego ha pegado en Render BREVO_API_KEY y
+ * EMAIL_FROM (remitente verificado en Brevo). Sin esas variables la
+ * app funciona igual: finalizar no se bloquea y el botón avisa de que
+ * el envío no está configurado; queda anotado en el historial.
+ * EMAIL_API_URL solo sirve para probar en local con un servidor de
+ * captura; en producción no se pone y se usa la API de Brevo. */
+const BREVO_API_KEY = (process.env.BREVO_API_KEY || '').trim();
+const EMAIL_FROM = (process.env.EMAIL_FROM || '').trim();
+const EMAIL_FROM_NAME = cleanTextEnv(process.env.EMAIL_FROM_NAME, 80) || 'Nova Cleaner';
+const EMAIL_API_URL = (process.env.EMAIL_API_URL || 'https://api.brevo.com/v3/smtp/email').trim();
+const EMAIL_TIMEOUT_MS = Math.max(500, Number(process.env.EMAIL_TIMEOUT_MS) || 10000);
+function cleanTextEnv(value, max) {
+  return String(value == null ? '' : value).trim().slice(0, max);
+}
+const emailConfigured = BREVO_API_KEY.length >= 8 &&
+  /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(EMAIL_FROM) &&
+  /^https?:\/\/[^/\s]+/.test(EMAIL_API_URL);
+if ((BREVO_API_KEY || EMAIL_FROM) && !emailConfigured) {
+  console.log('Correo al administrador desactivado: revisa BREVO_API_KEY y ' +
+    'EMAIL_FROM en el entorno (sin valores en los logs).');
+}
+
 /* ---------------- Base de datos (Postgres o SQLite) ---------------- */
 let db;
 async function initDb() {
@@ -385,6 +412,109 @@ async function getIncidentByExternal(externalId) {
 }
 const STATUSES = ['pendiente', 'iniciada', 'finalizada'];
 const PRIORITIES = ['baja', 'media', 'alta'];
+
+/* ---------------- Correo de ficha al administrador (v1.3.4) ---------------- */
+const fmtDateEmail = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso || '') :
+    new Intl.DateTimeFormat('es-ES', {
+      timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit',
+      year: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(d);
+};
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Ficha de la incidencia para el correo (texto y HTML con los mismos datos).
+function incidentEmail(incident, finishedBy, finishedAt, photoCount, attachedCount) {
+  const author = incident.external_id && incident.external_author
+    ? incident.external_author : incident.created_by;
+  const rows = [
+    ['Incidencia', incident.title],
+    ['Urbanización', incident.community_name || 'Sin asignar'],
+    ['Ubicación', incident.location || '—'],
+    ['Prioridad', incident.priority || 'sin asignar'],
+    ['Descripción', incident.description || '—'],
+    ['Registrada', `${fmtDateEmail(incident.created_at)} por ${author}`],
+    ['Finalizada', `${fmtDateEmail(finishedAt)} por ${finishedBy}`],
+  ];
+  if (incident.external_source === 'novaterra') {
+    rows.push(['Origen', 'Registrada por un vecino en NovaTerra']);
+  }
+  if (photoCount > attachedCount) {
+    rows.push(['Fotos', `${attachedCount} adjunta(s) de ${photoCount}; el resto se ve en Nova Cleaner`]);
+  } else if (attachedCount) {
+    rows.push(['Fotos', `${attachedCount} adjunta(s)`]);
+  }
+  const subject = `[Nova Cleaner] Incidencia finalizada: ${incident.title}` +
+    (incident.community_name ? ` (${incident.community_name})` : '');
+  const text = 'Hola,\n\nSe ha finalizado esta incidencia en Nova Cleaner:\n\n' +
+    rows.map(([k, v]) => `${k}: ${v}`).join('\n') +
+    '\n\n— Nova Cleaner\n';
+  const html = '<p>Hola,</p><p>Se ha finalizado esta incidencia en Nova Cleaner:</p>' +
+    '<table cellpadding="6" cellspacing="0" border="1" ' +
+    'style="border-collapse:collapse;border-color:#d7e8eb;font-family:sans-serif">' +
+    rows.map(([k, v]) =>
+      `<tr><td><strong>${escHtml(k)}</strong></td><td>${escHtml(v)}</td></tr>`).join('') +
+    '</table><p>— Nova Cleaner</p>';
+  return { subject, text, html };
+}
+
+/* Manda la ficha al administrador de la urbanización cuando se pulsa
+ * el botón. Nunca lanza. Devuelve el resultado para enseñarlo en la
+ * interfaz y anotarlo en el historial:
+ *  sent / no-recipient / not-configured / failed. */
+async function sendIncidentEmail(incident, finishedBy, finishedAt) {
+  const community = incident.community_id
+    ? await getCommunity(incident.community_id) : null;
+  const to = community ? (community.admin_email || '').trim() : '';
+  if (!to) return { status: 'no-recipient' };
+  if (!emailConfigured) return { status: 'not-configured', to };
+  try {
+    // Fotos adjuntas: hasta 3 y 4 MB en total (cada una ya viene
+    // comprimida del móvil, máx. 1,5 MB); el resto se avisa en la ficha.
+    const photos = await db.query(
+      `SELECT data, mime FROM photos WHERE incident_id = $1
+       ORDER BY created_at ASC`, [incident.id]);
+    const attachments = [];
+    let total = 0;
+    for (const p of photos) {
+      const data = Buffer.isBuffer(p.data) ? p.data : Buffer.from(p.data);
+      if (attachments.length >= 3 || total + data.length > 4 * 1024 * 1024) break;
+      total += data.length;
+      const ext = p.mime === 'image/png' ? 'png' : p.mime === 'image/webp' ? 'webp' : 'jpg';
+      attachments.push({
+        name: `foto-${attachments.length + 1}.${ext}`,
+        content: data.toString('base64'),
+      });
+    }
+    const mail = incidentEmail(incident, finishedBy, finishedAt,
+      photos.length, attachments.length);
+    const payload = {
+      sender: { name: EMAIL_FROM_NAME, email: EMAIL_FROM },
+      to: [{ email: to }],
+      subject: mail.subject,
+      textContent: mail.text,
+      htmlContent: mail.html,
+    };
+    if (attachments.length) payload.attachment = attachments;
+    const res = await fetch(EMAIL_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'api-key': BREVO_API_KEY,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { status: 'sent', to };
+  } catch (err) {
+    console.log(`Correo de ficha no enviado: ${String(err.message || err).slice(0, 120)}`);
+    return { status: 'failed', to };
+  }
+}
 
 /* ---------------- Sincronización con NovaTerra ----------------
  * Entrada: NovaTerra avisa por POST /api/sync/novaterra con el secreto
@@ -947,7 +1077,47 @@ async function api(req, res, url) {
           external_id: incident.external_id, status, actor: user.username });
         triggerSync();
       }
+      // Nada se envía solo al finalizar (decisión de Diego,
+      // 2026-12-19): en la ventana de la incidencia se habilita el
+      // botón «Enviar al administrador» y la ficha sale al pulsarlo.
       return sendJson(res, 200, { incident: await getIncident(id) });
+    }
+    if (parts[3] === 'send-email' && method === 'POST') {
+      // Botón «Enviar al administrador» (v1.3.4): manda la ficha por
+      // correo al e-mail del administrador de la urbanización. Solo
+      // con la incidencia finalizada. Es «además» de la sincronización
+      // con NovaTerra, que no cambia. El resultado queda en el
+      // historial y se devuelve para enseñarlo en la ventana.
+      if (incident.status !== 'finalizada') {
+        return sendJson(res, 400, {
+          error: 'Primero finaliza la incidencia y luego podrás enviarla al administrador.' });
+      }
+      const community = incident.community_id
+        ? await getCommunity(incident.community_id) : null;
+      if (!community || !(community.admin_email || '').trim()) {
+        return sendJson(res, 400, {
+          error: 'Esta urbanización no tiene e-mail de administrador guardado. ' +
+            'Ponlo en Urbanizaciones → Editar.' });
+      }
+      // Quién y cuándo la finalizó, del historial (si el botón se
+      // pulsa días después, la ficha sigue diciendo la fecha real).
+      const finished = await db.query(
+        `SELECT username, created_at FROM events
+         WHERE incident_id = $1 AND type = 'estado'
+           AND message = 'Estado cambiado a «finalizada»'
+         ORDER BY created_at DESC`, [id]);
+      const finishedBy = finished.length ? finished[0].username : user.username;
+      const finishedAt = finished.length ? finished[0].created_at : incident.updated_at;
+      const email = await sendIncidentEmail(incident, finishedBy, finishedAt);
+      const messages = {
+        sent: `Ficha enviada por correo a ${email.to}`,
+        'not-configured': `Sin correo: el envío no está configurado en el servidor (destino ${email.to})`,
+        failed: `No se pudo enviar la ficha por correo a ${email.to}`,
+      };
+      if (messages[email.status]) {
+        await addEvent(id, user.username, 'correo', messages[email.status]);
+      }
+      return sendJson(res, 200, { ok: email.status === 'sent', email });
     }
     if (parts[3] === 'notes' && method === 'POST') {
       const body = await readBody(req);
@@ -1037,7 +1207,7 @@ function serveStatic(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind, version: APP_VERSION, sync: syncConfigured });
+    if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true, db: db.kind, version: APP_VERSION, sync: syncConfigured, email: emailConfigured });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (err) {
@@ -1048,7 +1218,7 @@ const server = http.createServer(async (req, res) => {
 
 initDb()
   .then(() => server.listen(PORT, () => {
-    console.log(`Nova Cleaner Incidencias en http://localhost:${PORT} (BD: ${db.kind}, sincronización NovaTerra: ${syncConfigured ? 'sí' : 'no'})`);
+    console.log(`Nova Cleaner Incidencias en http://localhost:${PORT} (BD: ${db.kind}, sincronización NovaTerra: ${syncConfigured ? 'sí' : 'no'}, correo al administrador: ${emailConfigured ? 'sí' : 'no'})`);
     triggerSync();
     setInterval(triggerSync, SYNC_RETRY_MS).unref();
   }))

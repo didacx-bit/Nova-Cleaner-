@@ -8,7 +8,10 @@ dos personas: **Diego (administrador)** y **Juanan (usuario)**.
   dos de ejemplo al principio; Juanan y el administrador pueden crear
   nuevas, renombrar y desactivar las de ejemplo). Cada urbanización puede
   guardar el e-mail de contacto de su administrador (opcional, v1.3.3;
-  también NovaTerra). Lista con filtro por
+  también NovaTerra). Al finalizar una incidencia se habilita en su
+  ventana el botón **«Enviar al administrador»** (v1.3.4), que manda la
+  ficha por correo a ese e-mail si el envío está configurado (ver
+  «Correo al administrador»); nada se envía solo. Lista con filtro por
   urbanización y selector al crear. Las incidencias anteriores a v1.3
   quedan en «Sin asignar» y se pueden mover editándolas.
 - Crear incidencias con foto (cámara o galería del móvil), ubicación escrita
@@ -226,6 +229,39 @@ Sin las variables, cada app funciona igual sin sincronizar y los
 avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 `/healthz` devuelve `sync: true/false` en ambas apps.
 
+## Correo al administrador (v1.3.4)
+
+En la ventana de una incidencia, al pasarla a **finalizada** se habilita
+el botón **«Enviar al administrador»**. Al pulsarlo se manda la ficha
+(título, urbanización, ubicación, descripción, prioridad, fechas y
+quién la registró/finalizó, con hasta 3 fotos adjuntas) al e-mail de
+contacto guardado en su urbanización. El resultado se enseña en la
+ventana y queda en el historial. Si la urbanización no tiene e-mail, el
+botón queda deshabilitado con el motivo. Nada se envía automáticamente
+al finalizar.
+
+El envío va por la API de **Brevo** (plan gratuito: 300 correos/día, de
+sobra para este volumen; sin dependencias nuevas). Para activarlo, Diego
+crea la cuenta gratuita en brevo.com, verifica el remitente (Configuración
+→ Remitentes, Dominios, IP → Remitentes → Añadir un remitente; llega un
+código de 6 dígitos a esa dirección) y genera una clave API (Configuración
+→ SMTP y API → Claves API). Después pega en Render, en el servicio de
+Nova Cleaner, estas variables (nunca en el código ni en el chat):
+
+| Variable | Valor |
+|---|---|
+| `BREVO_API_KEY` | La clave API de Brevo |
+| `EMAIL_FROM` | El remitente verificado en Brevo |
+| `EMAIL_FROM_NAME` | Opcional: nombre visible (por defecto, «Nova Cleaner») |
+
+Sin esas variables la app funciona igual: finalizar no se bloquea y el
+botón avisa de que el envío no está configurado. `/healthz` devuelve
+`email: true/false`. Aviso de entregabilidad: Brevo recomienda enviar
+desde un dominio propio autenticado (DKIM/DMARC); con un remitente de un
+servicio gratuito (Gmail, Hotmail…) verificado solo con el código, algún
+correo puede acabar en spam o ser rechazado. Si pasa, la solución es
+autenticar un dominio propio en Brevo.
+
 ## Variables de entorno
 
 | Variable | Para qué |
@@ -235,8 +271,12 @@ avisos quedan en cola; al ponerlas, la cola acumulada se envía.
 | `ADMIN_PASSWORD` / `JUANAN_PASSWORD` | Opcionales: contraseñas iniciales solo la primera vez que arranca. Después se cambian en Ajustes. |
 | `SYNC_SECRET` | Secreto compartido con NovaTerra (el mismo en los dos servicios). Sin él no hay sincronización. |
 | `NOVATERRA_URL` | Dirección de NovaTerra, `https://comunidad-novaterra.onrender.com`. |
+| `BREVO_API_KEY` | Clave API de Brevo para el botón «Enviar al administrador». Sin ella no se envía correo. |
+| `EMAIL_FROM` | Remitente verificado en Brevo. |
+| `EMAIL_FROM_NAME` | Opcional: nombre visible del remitente. |
 
-Ningún secreto va en el código: `DATABASE_URL` y `SYNC_SECRET` se pegan
+Ningún secreto va en el código: `DATABASE_URL`, `SYNC_SECRET` y
+`BREVO_API_KEY` se pegan
 solo en el panel de Render.
 
 ## Estructura
